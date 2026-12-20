@@ -5,6 +5,8 @@
 __pycache__/
 *.sqlite3
 *.json
+!dh_abstracts/tests/browser/package.json
+!dh_abstracts/tests/browser/package-lock.json
 *.csv
 
 nginx/
@@ -12,6 +14,12 @@ nginx/
 .coverage
 htmlcov/
 xml/
+
+dh_abstracts/tests/browser/node_modules/
+dh_abstracts/tests/browser/test-results/
+dh_abstracts/tests/browser/playwright-report/
+dh_abstracts/app/.browser-static/
+dh_abstracts/app/.browser-data/
 
 .idea
 env.*

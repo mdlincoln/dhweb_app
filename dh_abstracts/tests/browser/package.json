@@ -1,0 +1,10 @@
+{
+  "name": "dh-abstracts-browser-tests",
+  "private": true,
+  "scripts": {
+    "test:public-search": "playwright test public-search.spec.js"
+  },
+  "devDependencies": {
+    "playwright": "1.64.1"
+  }
+}
