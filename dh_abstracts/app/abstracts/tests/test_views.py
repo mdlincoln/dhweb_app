@@ -5,7 +5,10 @@ from pathlib import Path
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
+from django.db import connection
+from django.db.models import Max
 from django.test import Client, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from abstracts.models import (
@@ -281,6 +284,49 @@ class AuthorInstitutionFullListViewTest(CachelessTestCase):
 
     def test_render(self):
         privately_available(self, "author_institution_list")
+
+    @as_auth
+    def test_author_badge_counts_works_without_this_institution_affiliation(self):
+        institution = (
+            Institution.objects.filter(affiliations__asserted_by__author__isnull=False)
+            .distinct()
+            .first()
+        )
+        author = institution.affiliated_authors.first()
+        scoped_count = author.n_works
+        conference = Conference.objects.first()
+        extra_work = Work.objects.create(
+            conference=conference,
+            title="Work without this institution affiliation",
+        )
+        Authorship.objects.create(
+            author=author,
+            work=extra_work,
+            appellation=author.most_recent_appellation,
+            authorship_order=1,
+        )
+
+        refreshed_author = Institution.objects.get(pk=institution.pk).affiliated_authors.get(
+            pk=author.pk
+        )
+        all_work_count = author.works.count()
+        self.assertEqual(refreshed_author.n_works, scoped_count)
+        self.assertGreater(all_work_count, scoped_count)
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(reverse("author_institution_list"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(
+            response,
+            f'Number of works: <span class="badge badge-primary">{all_work_count}</span>',
+        )
+        per_author_work_count_queries = [
+            query["sql"]
+            for query in queries
+            if 'SELECT COUNT(*) AS "__count" FROM "abstracts_authorship"' in query["sql"]
+            and 'WHERE "abstracts_authorship"."author_id" =' in query["sql"]
+        ]
+        self.assertEqual(per_author_work_count_queries, [])
 
     @as_auth
     def test_query_filtered_count(self):
@@ -864,6 +910,30 @@ class OrganizerListViewTest(CachelessTestCase):
     def test_unique(self):
         res = self.client.get(reverse("full_organizer_list"))
         self.assertTrue(is_list_unique(res.context["organizer_list"]))
+
+    @as_auth
+    def test_query_count_does_not_grow_with_organizers(self):
+        with CaptureQueriesContext(connection) as baseline_queries:
+            baseline = self.client.get(reverse("full_organizer_list"))
+        baseline_count = len(baseline.context["organizer_list"])
+        conference = Conference.objects.first()
+        for index in range(4):
+            organizer_pk = (Organizer.objects.aggregate(pk=Max("pk"))["pk"] or 0) + 1
+            organizer = Organizer.objects.create(
+                pk=organizer_pk,
+                name=f"Query scaling organizer {index}",
+                abbreviation=f"QSO-{index}",
+            )
+            organizer.conferences_organized.add(conference)
+
+        with CaptureQueriesContext(connection) as expanded_queries:
+            response = self.client.get(reverse("full_organizer_list"))
+        self.assertLessEqual(len(expanded_queries), len(baseline_queries))
+        self.assertEqual(len(response.context["organizer_list"]), baseline_count + 4)
+        self.assertContains(response, "Query scaling organizer 0 (QSO-0)")
+        self.assertContains(response, str(conference))
+        self.assertContains(response, "Conferences Organized:")
+        self.assertContains(response, "Edit")
 
 
 class CreateOrganizerViewTest(CachelessTestCase):
