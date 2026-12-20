@@ -16,27 +16,31 @@ STAFF_USERNAME = "mdl34-browser-editor"
 STAFF_PASSWORD = "mdl34-synthetic-password"
 
 
+def _require_disposable_browser_database():
+    if os.environ.get("DJANGO_SETTINGS_MODULE") != "dhweb.local_browser_settings":
+        raise CommandError(
+            "Seed writes require dhweb.local_browser_settings; refusing to run."
+        )
+    database = settings.DATABASES["default"]
+    if database["HOST"] not in {"127.0.0.1", "::1", "localhost"}:
+        raise CommandError("Seed writes require a loopback database host.")
+    if database["NAME"] != "mdl20_browser":
+        raise CommandError("Seed writes require the mdl20_browser database.")
+    if str(database["PORT"]) != "55433":
+        raise CommandError("Seed writes require the dedicated loopback port 55433.")
+    if os.environ.get("MDL20_ALLOW_DISPOSABLE_SEED") != "1":
+        raise CommandError(
+            "Set MDL20_ALLOW_DISPOSABLE_SEED=1 only for the dedicated disposable "
+            "browser-test database."
+        )
+
+
 class Command(BaseCommand):
     help = "Reset the synthetic staff user and work for the local editor browser test."
 
     @transaction.atomic
     def handle(self, *args, **options):
-        if os.environ.get("DJANGO_SETTINGS_MODULE") != "dhweb.local_browser_settings":
-            raise CommandError(
-                "Seed writes require dhweb.local_browser_settings; refusing to run."
-            )
-        database = settings.DATABASES["default"]
-        if database["HOST"] not in {"127.0.0.1", "::1", "localhost"}:
-            raise CommandError("Seed writes require a loopback database host.")
-        if database["NAME"] != "mdl20_browser":
-            raise CommandError("Seed writes require the mdl20_browser database.")
-        if str(database["PORT"]) != "55433":
-            raise CommandError("Seed writes require the dedicated loopback port 55433.")
-        if os.environ.get("MDL20_ALLOW_DISPOSABLE_SEED") != "1":
-            raise CommandError(
-                "Set MDL20_ALLOW_DISPOSABLE_SEED=1 only for the dedicated disposable "
-                "browser-test database."
-            )
+        _require_disposable_browser_database()
 
         staff_user, _ = User.objects.get_or_create(username=STAFF_USERNAME)
         staff_user.is_active = True
