@@ -1,6 +1,7 @@
 from django.test import TestCase
 
 from abstracts.models import (
+    _tei_validation_tree,
     Organizer,
     ConferenceSeries,
     Conference,
@@ -25,8 +26,103 @@ from abstracts.models import (
 from lxml.etree import XMLSyntaxError, DocumentInvalid
 
 
+class AuthorModelTest(TestCase):
+    def test_new_author_can_be_saved_before_appellations_exist(self):
+        author = Author()
+
+        author.save()
+
+        self.assertIsNotNone(author.pk)
+        self.assertEqual(author.appellations_index, "")
+
+
 class ConferenceXMLImportTest(TestCase):
     fixtures = ["test.json"]
+
+    def _valid_xml_with_header_extensions(self, extensions, tail_profile=True):
+        return """<TEI xmlns=\"http://www.tei-c.org/ns/1.0\">
+          <teiHeader>
+            <fileDesc><titleStmt><title xml:lang=\"en\">T</title><author>
+              <persName><surname>S</surname><forename>F</forename></persName>
+            </author></titleStmt></fileDesc>
+            {extensions}
+            {profile}
+          </teiHeader>
+          <text xml:lang=\"en\"/>
+        </TEI>""".format(
+            extensions=extensions,
+            profile=(
+                "<profileDesc><textClass>"
+                '<keywords n="category"><term>Paper</term></keywords>'
+                '<keywords n="keywords"><term>keyword</term></keywords>'
+                '<keywords n="topics"><term>topic</term></keywords>'
+                "</textClass></profileDesc>"
+                if tail_profile
+                else "<encodingDesc/>"
+            ),
+        )
+
+    @staticmethod
+    def _header_elements(xml):
+        return xml.xpath(
+            "./tei:teiHeader/*", namespaces={"tei": "http://www.tei-c.org/ns/1.0"}
+        )
+
+    def test_validation_copy_accepts_legacy_header_extensions(self):
+        from lxml import etree
+
+        schema = etree.XMLSchema(etree.parse("abstracts/static/tei/schema/dh_tei.xsd"))
+        cases = [
+            ("<note>TEI namespace extension</note>", 2),
+            ('<note xmlns="">No namespace extension</note>', 2),
+            ('<ext:note xmlns:ext="urn:extension"><ext:child/></ext:note>', 2),
+            ("<profileDesc/>", 2),
+            ("<!-- comment --><?header extension?>", 2),
+        ]
+        for extension, expected_children in cases:
+            with self.subTest(extension=extension):
+                original = etree.fromstring(
+                    self._valid_xml_with_header_extensions(extension).encode()
+                )
+                original_xml = etree.tostring(original)
+                projected = _tei_validation_tree(original)
+                schema.assertValid(projected)
+                self.assertEqual(etree.tostring(original), original_xml)
+                self.assertIsNot(original, projected)
+                self.assertEqual(
+                    len(self._header_elements(projected)),
+                    expected_children,
+                )
+
+    def test_global_tei_element_is_left_for_schema_validation(self):
+        from lxml import etree
+
+        schema = etree.XMLSchema(etree.parse("abstracts/static/tei/schema/dh_tei.xsd"))
+        valid_nested_tei = self._valid_xml_with_header_extensions("<note/>")
+        for nested_tei, valid in ((valid_nested_tei, True), ("<TEI/>", False)):
+            with self.subTest(valid=valid):
+                original = etree.fromstring(
+                    self._valid_xml_with_header_extensions(nested_tei).encode()
+                )
+                projected = _tei_validation_tree(original)
+                self.assertEqual(len(self._header_elements(projected)), 3)
+                self.assertEqual(schema.validate(projected), valid)
+
+    def test_validation_copy_does_not_hide_invalid_header_content(self):
+        from lxml import etree
+
+        schema = etree.XMLSchema(etree.parse("abstracts/static/tei/schema/dh_tei.xsd"))
+        for xml in (
+            self._valid_xml_with_header_extensions("<note/>", tail_profile=False),
+            self._valid_xml_with_header_extensions(
+                "<note/> ", tail_profile=True
+            ).replace("<note/> ", "<note/>unexpected"),
+        ):
+            with self.subTest(xml=xml):
+                with self.assertRaises(DocumentInvalid):
+                    schema.assertValid(
+                        _tei_validation_tree(etree.fromstring(xml.encode()))
+                    )
 
     def test_load_file(self):
         conference = Conference.objects.first()

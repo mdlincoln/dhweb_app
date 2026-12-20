@@ -1,7 +1,30 @@
 [project]
-name = "dh-abstracts-dev"
+name = "dh_abstracts"
 version = "0.1.0"
-requires-python = ">=3.10,<3.11"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "cssselect~=1.1.0",
+    "django>=5.2,<5.3",
+    "django-autocomplete-light>=3.11,<4",
+    "django-compressor>=4.5,<5",
+    "django-coverage-plugin~=2.0.2",
+    "django-crispy-forms>=2.4,<3",
+    "crispy-bootstrap4>=2025.6,<2026",
+    "django-debug-toolbar>=5.2,<6",
+    "django-filer>=3.3,<4",
+    "django-libsass>=0.9,<0.10",
+    "django-markdownify~=0.9.1",
+    "django-mptt>=0.18,<1",
+    "easy-thumbnails>=2.10,<3",
+    "gunicorn~=20.1.0",
+    "lxml>=5.4,<6",
+    "progress>=1.6,<1.7",
+    "psycopg[binary]>=3.2,<4",
+    "pymemcache>=4,<5",
+    "setuptools<70",
+    "tblib~=1.7.0",
+    "w3lib~=1.22.0",
+]
 
 [dependency-groups]
 dev = ["ruff==0.15.22"]

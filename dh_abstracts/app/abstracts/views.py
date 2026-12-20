@@ -43,6 +43,7 @@ import csv
 import sys
 from operator import attrgetter
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+import re
 import zipfile
 from . import models
 
@@ -95,6 +96,27 @@ from .forms import (
 PERMISSIONS_ERROR_TEXT = (
     "Please contact the lead project editors to edit this part of the database."
 )
+
+
+def _format_success_message(template, **values):
+    """Format validated plain-text placeholders and escape inserted values."""
+    placeholder_pattern = re.compile(r"%\(([A-Za-z_]\w*)\)s")
+    matches = list(placeholder_pattern.finditer(template))
+    placeholders = [match.group(1) for match in matches]
+    if set(placeholders) != set(values) or "%" in placeholder_pattern.sub("", template):
+        raise ValueError("Success messages must use matching named string placeholders")
+
+    format_parts = []
+    previous_end = 0
+    for match in matches:
+        literal = template[previous_end : match.start()]
+        format_parts.append(literal.replace("{", "{{").replace("}", "}}"))
+        format_parts.append("{}")
+        previous_end = match.end()
+
+    trailing_literal = template[previous_end:]
+    format_parts.append(trailing_literal.replace("{", "{{").replace("}", "}}"))
+    return format_html("".join(format_parts), *(values[name] for name in placeholders))
 
 
 def cache_for_anon(func):
@@ -1140,15 +1162,23 @@ def AffiliationInfoJSON(request, affiliation_id):
         return JsonResponse(affiliation_dict)
 
 
-class WorkDelete(LoginRequiredMixin, SuccessMessageMixin, DeleteView):
+class WorkDelete(LoginRequiredMixin, DeleteView):
     model = Work
     template_name = "work_delete.html"
     extra_context = {"cancel_view": "work_list"}
     success_url = reverse_lazy("work_list")
 
+    def form_valid(self, form):
+        title = self.object.title
+        response = super().form_valid(form)
+        messages.success(self.request, format_html("'{}' deleted", title))
+        return response
+
     def delete(self, request, *args, **kwargs):
-        messages.success(self.request, f"'{self.get_object().title}' deleted")
-        return super().delete(request, *args, **kwargs)
+        title = self.get_object().title
+        response = super().delete(request, *args, **kwargs)
+        messages.success(self.request, format_html("'{}' deleted", title))
+        return response
 
 
 class FullWorkList(ListView):
@@ -1963,7 +1993,7 @@ class SeriesEdit(StaffRequiredMixin, SuccessMessageMixin, UpdateView):
     success_url = reverse_lazy("conference_list")
 
 
-class SeriesDelete(StaffRequiredMixin, SuccessMessageMixin, DeleteView):
+class SeriesDelete(StaffRequiredMixin, DeleteView):
     model = ConferenceSeries
     template_name = "generic_form.html"
     extra_context = {
@@ -1973,9 +2003,21 @@ class SeriesDelete(StaffRequiredMixin, SuccessMessageMixin, DeleteView):
     success_message = "Series '%(title)s' deleted"
     success_url = reverse_lazy("conference_list")
 
+    def form_valid(self, form):
+        title = self.object.title
+        response = super().form_valid(form)
+        messages.success(
+            self.request, _format_success_message(self.success_message, title=title)
+        )
+        return response
+
     def delete(self, request, *args, **kwargs):
-        messages.success(self.request, self.success_message)
-        return super(SeriesDelete, self).delete(request, *args, **kwargs)
+        title = self.get_object().title
+        response = super().delete(request, *args, **kwargs)
+        messages.success(
+            self.request, _format_success_message(self.success_message, title=title)
+        )
+        return response
 
 
 class OrganizerCreate(StaffRequiredMixin, SuccessMessageMixin, CreateView):
@@ -2014,7 +2056,7 @@ class OrganizerEdit(StaffRequiredMixin, SuccessMessageMixin, UpdateView):
         return response
 
 
-class OrganizerDelete(StaffRequiredMixin, SuccessMessageMixin, DeleteView):
+class OrganizerDelete(StaffRequiredMixin, DeleteView):
     model = Organizer
     template_name = "generic_form.html"
     extra_context = {
@@ -2024,9 +2066,21 @@ class OrganizerDelete(StaffRequiredMixin, SuccessMessageMixin, DeleteView):
     success_message = "Organizer %(name)s deleted."
     success_url = reverse_lazy("full_organizer_list")
 
+    def form_valid(self, form):
+        name = self.object.name
+        response = super().form_valid(form)
+        messages.success(
+            self.request, _format_success_message(self.success_message, name=name)
+        )
+        return response
+
     def delete(self, request, *args, **kwargs):
-        messages.success(self.request, self.success_message)
-        return super(OrganizerDelete, self).delete(request, *args, **kwargs)
+        name = self.get_object().name
+        response = super().delete(request, *args, **kwargs)
+        messages.success(
+            self.request, _format_success_message(self.success_message, name=name)
+        )
+        return response
 
 
 class OrganizerList(LoginRequiredMixin, ListView):
@@ -2044,16 +2098,28 @@ class KeywordCreate(LoginRequiredMixin, SuccessMessageMixin, CreateView):
     success_url = reverse_lazy("full_keyword_list")
 
 
-class KeywordDelete(StaffRequiredMixin, SuccessMessageMixin, DeleteView):
+class KeywordDelete(StaffRequiredMixin, DeleteView):
     model = Keyword
     template_name = "generic_form.html"
     extra_context = {"form_title": "Delete keyword", "cancel_view": "full_keyword_list"}
     success_message = "Keyword '%(title)s' deleted"
     success_url = reverse_lazy("full_keyword_list")
 
+    def form_valid(self, form):
+        title = self.object.title
+        response = super().form_valid(form)
+        messages.success(
+            self.request, _format_success_message(self.success_message, title=title)
+        )
+        return response
+
     def delete(self, request, *args, **kwargs):
-        messages.success(self.request, self.success_message)
-        return super(KeywordDelete, self).delete(request, *args, **kwargs)
+        title = self.get_object().title
+        response = super().delete(request, *args, **kwargs)
+        messages.success(
+            self.request, _format_success_message(self.success_message, title=title)
+        )
+        return response
 
 
 class KeywordEdit(StaffRequiredMixin, SuccessMessageMixin, UpdateView):
@@ -2223,16 +2289,28 @@ class TopicCreate(LoginRequiredMixin, SuccessMessageMixin, CreateView):
     success_url = reverse_lazy("full_topic_list")
 
 
-class TopicDelete(StaffRequiredMixin, SuccessMessageMixin, DeleteView):
+class TopicDelete(StaffRequiredMixin, DeleteView):
     model = Topic
     template_name = "generic_form.html"
     extra_context = {"form_title": "Delete topic", "cancel_view": "full_topic_list"}
     success_message = "Topic '%(title)s' deleted"
     success_url = reverse_lazy("full_topic_list")
 
+    def form_valid(self, form):
+        title = self.object.title
+        response = super().form_valid(form)
+        messages.success(
+            self.request, _format_success_message(self.success_message, title=title)
+        )
+        return response
+
     def delete(self, request, *args, **kwargs):
-        messages.success(self.request, self.success_message)
-        return super(TopicDelete, self).delete(request, *args, **kwargs)
+        title = self.get_object().title
+        response = super().delete(request, *args, **kwargs)
+        messages.success(
+            self.request, _format_success_message(self.success_message, title=title)
+        )
+        return response
 
 
 class TopicEdit(LoginRequiredMixin, SuccessMessageMixin, UpdateView):
@@ -2396,7 +2474,7 @@ class LanguageCreate(LoginRequiredMixin, SuccessMessageMixin, CreateView):
     success_url = reverse_lazy("full_language_list")
 
 
-class LanguageDelete(StaffRequiredMixin, SuccessMessageMixin, DeleteView):
+class LanguageDelete(StaffRequiredMixin, DeleteView):
     model = Language
     template_name = "generic_form.html"
     extra_context = {
@@ -2406,9 +2484,21 @@ class LanguageDelete(StaffRequiredMixin, SuccessMessageMixin, DeleteView):
     success_message = "Language '%(title)s' deleted"
     success_url = reverse_lazy("full_language_list")
 
+    def form_valid(self, form):
+        title = self.object.title
+        response = super().form_valid(form)
+        messages.success(
+            self.request, _format_success_message(self.success_message, title=title)
+        )
+        return response
+
     def delete(self, request, *args, **kwargs):
-        messages.success(self.request, self.success_message)
-        return super(LanguageDelete, self).delete(request, *args, **kwargs)
+        title = self.get_object().title
+        response = super().delete(request, *args, **kwargs)
+        messages.success(
+            self.request, _format_success_message(self.success_message, title=title)
+        )
+        return response
 
 
 class LanguageEdit(StaffRequiredMixin, SuccessMessageMixin, UpdateView):
@@ -2535,7 +2625,7 @@ class WorkTypeCreate(StaffRequiredMixin, SuccessMessageMixin, CreateView):
     success_url = reverse_lazy("full_work_type_list")
 
 
-class WorkTypeDelete(StaffRequiredMixin, SuccessMessageMixin, DeleteView):
+class WorkTypeDelete(StaffRequiredMixin, DeleteView):
     model = WorkType
     template_name = "generic_form.html"
     extra_context = {
@@ -2545,9 +2635,21 @@ class WorkTypeDelete(StaffRequiredMixin, SuccessMessageMixin, DeleteView):
     success_message = "Abstract type '%(title)s' deleted"
     success_url = reverse_lazy("full_work_type_list")
 
+    def form_valid(self, form):
+        title = self.object.title
+        response = super().form_valid(form)
+        messages.success(
+            self.request, _format_success_message(self.success_message, title=title)
+        )
+        return response
+
     def delete(self, request, *args, **kwargs):
-        messages.success(self.request, self.success_message)
-        return super(WorkTypeDelete, self).delete(request, *args, **kwargs)
+        title = self.get_object().title
+        response = super().delete(request, *args, **kwargs)
+        messages.success(
+            self.request, _format_success_message(self.success_message, title=title)
+        )
+        return response
 
 
 class WorkTypeEdit(StaffRequiredMixin, SuccessMessageMixin, UpdateView):

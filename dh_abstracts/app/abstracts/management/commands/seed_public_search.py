@@ -24,8 +24,8 @@ class Command(BaseCommand):
             raise CommandError("Seed writes require a loopback database host.")
         if settings.DATABASES["default"]["NAME"] != "mdl20_browser":
             raise CommandError("Seed writes require the mdl20_browser database.")
-        if str(settings.DATABASES["default"]["PORT"]) != "55433":
-            raise CommandError("Seed writes require the dedicated loopback port 55433.")
+        if str(settings.DATABASES["default"]["PORT"]) != "55437":
+            raise CommandError("Seed writes require the dedicated loopback port 55437.")
         if os.environ.get("MDL20_ALLOW_DISPOSABLE_SEED") != "1":
             raise CommandError(
                 "Set MDL20_ALLOW_DISPOSABLE_SEED=1 only for the dedicated disposable "

@@ -4,9 +4,15 @@ This is a deterministic anonymous-browser smoke test for public works search and
 
 ## Prerequisites
 
-- Python 3.10 and the application's legacy dependencies. From the repository root, create and activate a dedicated Python environment, then run `python -m pip install -r dh_abstracts/requirements.txt 'setuptools<82'`. The dev image uses the same requirements and compatibility constraint; the host Ruff-only lock is not the application environment.
-- A disposable PostgreSQL instance reachable at `127.0.0.1:55433`. No Memcached instance is needed; the browser settings use process-local caching.
+- Docker Compose 2.24.4 or newer and a local `.env` for the opt-in development overlay, with its disposable role configured as `POSTGRES_USER=mdl33` and `POSTGRES_PASSWORD=mdl33-local-only`. Do not point this at production credentials. The overlay runs Django 5.2 using `dhweb.dev_settings` and a separate PostgreSQL 17 volume; it does not change the default production runtime or stack.
+- Python 3.12 and uv. From the repository root, create the locked application environment and activate it:
+
+  ```sh
+  uv sync --project dh_abstracts --frozen
+  source dh_abstracts/.venv/bin/activate
+  ```
 - Node.js 20 or newer and the Playwright Chromium browser.
+- No Memcached instance is needed by the browser settings; they use process-local caching.
 
 From this directory, install the browser runner and its Chromium binary:
 
@@ -19,7 +25,7 @@ The manifest pins the browser runner separately from Django's application depend
 
 ## Configure and prepare the disposable database
 
-Use a disposable local PostgreSQL instance, and make it reachable on loopback port `55433`. Do not point this test at the normal development, shared, or production database. In a terminal from the repository root, configure the browser process explicitly:
+Start the opt-in development overlay, which binds its separate PostgreSQL 17 service to loopback port `55437`. Do not point this test at the base Compose database, any shared database, or production. In one terminal from the repository root, configure the browser process explicitly:
 
 ```sh
 export DJANGO_SETTINGS_MODULE=dhweb.local_browser_settings
@@ -29,9 +35,19 @@ export POSTGRES_USER=mdl33
 export POSTGRES_PASSWORD=mdl33-local-only
 export DH_SECRET=local-browser-test-only
 export MDL20_ALLOW_DISPOSABLE_SEED=1
+
+# In a separate terminal, start only the development database service:
+docker-compose -p dh-abstracts-dev -f docker-compose.yml -f docker-compose.dev.yml up -d postgres
 ```
 
-The test requires its own disposable database named `mdl20_browser`. Run migrations and seed only after verifying that database is disposable and the environment points to the dedicated loopback instance:
+The browser settings require their own database named `mdl20_browser`. Create it once, and only when it does not already exist, with the disposable `mdl33` role on the dedicated loopback PostgreSQL instance:
+
+```sh
+PGPASSWORD=mdl33-local-only createdb \
+  --host=127.0.0.1 --port=55437 --username=mdl33 mdl20_browser
+```
+
+If `createdb` reports that the database already exists, stop and verify that it is your disposable browser-test database; do not drop or reuse a database of unknown purpose. With the activated Python environment and browser variables set, run migrations and seeds only against this database:
 
 ```sh
 cd dh_abstracts/app

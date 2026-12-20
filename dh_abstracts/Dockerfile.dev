@@ -1,4 +1,5 @@
-FROM public.ecr.aws/docker/library/python:3.10.5-buster
+# The full image includes the compiler needed when libsass has no wheel.
+FROM python:3.13.11
 
 RUN pip install --no-cache-dir uv==0.8.22
 
@@ -12,9 +13,5 @@ WORKDIR /vol/dh/app
 
 COPY pyproject.toml uv.lock /tmp/dev-project/
 RUN uv sync --project /tmp/dev-project --frozen --no-dev
-
-COPY requirements.txt /tmp/requirements.txt
-# Legacy django-polymorphic imports pkg_resources, removed in setuptools 82.
-RUN uv pip install --python /opt/venv/bin/python -r /tmp/requirements.txt 'setuptools<82'
 
 CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]

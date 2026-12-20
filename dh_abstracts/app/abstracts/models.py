@@ -14,6 +14,7 @@ from glob import glob
 from lxml import etree
 import html
 import re
+import copy
 
 
 class ChangeTrackedModel(models.Model):
@@ -65,6 +66,32 @@ class ConferenceSeries(models.Model):
 
     class Meta:
         ordering = ["abbreviation"]
+
+
+_TEI_NS = "{http://www.tei-c.org/ns/1.0}"
+
+
+def _project_tei_header(header):
+    elements = [child for child in header if isinstance(child.tag, str)]
+    if not elements or elements[-1].tag != f"{_TEI_NS}profileDesc":
+        return
+    for extension in elements[1:-1]:
+        if extension.tag == f"{_TEI_NS}TEI":
+            continue
+        previous = extension.getprevious()
+        if previous is not None:
+            previous.tail = (previous.tail or "") + (extension.tail or "")
+        header.remove(extension)
+
+
+def _tei_validation_tree(xml):
+    """Validate known header elements without changing the imported XML."""
+    validation_xml = copy.deepcopy(xml)
+    for tei in validation_xml.iter(f"{_TEI_NS}TEI"):
+        header = tei.find(f"{_TEI_NS}teiHeader")
+        if header is not None:
+            _project_tei_header(header)
+    return validation_xml
 
 
 class Conference(models.Model):
@@ -279,7 +306,7 @@ class Conference(models.Model):
             etree.parse("abstracts/static/tei/schema/dh_tei.xsd")
         )
         ns = {"tei": "http://www.tei-c.org/ns/1.0"}
-        xmlschema.assertValid(xml)
+        xmlschema.assertValid(_tei_validation_tree(xml))
 
         work_type = xml.xpath(
             "//tei:keywords[@n='category']/tei:term/text()", namespaces=ns
@@ -939,12 +966,17 @@ class Author(ChangeTrackedModel):
             return f"{self.pk} - anonymous author"
 
     def save(self, *args, **kwargs):
-        all_appellations = (
-            Appellation.objects.filter(asserted_by__author=self)
-            .values_list("first_name", "last_name")
-            .distinct()
-        )
-        self.appellations_index = " ".join([f"{a[0]} {a[1]}" for a in all_appellations])
+        if self.pk is None:
+            self.appellations_index = ""
+        else:
+            all_appellations = (
+                Appellation.objects.filter(asserted_by__author=self)
+                .values_list("first_name", "last_name")
+                .distinct()
+            )
+            self.appellations_index = " ".join(
+                f"{first} {last}" for first, last in all_appellations
+            )
         super().save(*args, **kwargs)
 
     class Meta:

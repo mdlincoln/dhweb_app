@@ -58,7 +58,11 @@
         </li>
         {% endif %}
         <li class="nav-item">
-          <a class="nav-link" href="{% url 'logout' %}?next=/">Log Out</a>
+          <form method="post" action="{% url 'logout' %}">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{% url 'home_view' %}">
+            <button class="nav-link btn btn-link" type="submit">Log Out</button>
+          </form>
         </li>
       </ul>
     </nav>

@@ -3,14 +3,14 @@
 import os
 from pathlib import Path
 
-# The fork's base settings read these values during import. Confine the
-# browser run to loopback and to worktree-local static and export directories.
+# The dev settings read these values during import. Confine the browser run
+# to loopback and to worktree-local static and export directories.
 app_directory = Path(__file__).resolve().parents[1]
 os.environ["POSTGRES_HOST"] = "127.0.0.1"
 os.environ["STATIC_ASSETS_PATH"] = str(app_directory / ".browser-static")
 os.environ["DATA_OUTPUT_PATH"] = str(app_directory / ".browser-data")
 
-from .settings import *  # noqa: F403,E402
+from .dev_settings import *  # noqa: F403,E402
 
 DATABASE_NAME = "mdl20_browser"
 if os.environ.get("POSTGRES_DB") != DATABASE_NAME:
@@ -21,7 +21,7 @@ if os.environ.get("POSTGRES_DB") != DATABASE_NAME:
 
 DATABASES["default"]["NAME"] = DATABASE_NAME  # noqa: F405
 DATABASES["default"].update(  # noqa: F405
-    HOST="127.0.0.1", PORT=55433, OPTIONS={"hostaddr": "127.0.0.1"}
+    HOST="127.0.0.1", PORT=55437, OPTIONS={"hostaddr": "127.0.0.1"}
 )
 Path(STATIC_ROOT).mkdir(parents=True, exist_ok=True)  # noqa: F405
 

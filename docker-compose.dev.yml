@@ -1,14 +1,26 @@
 name: dh-abstracts-dev
 
 services:
+  postgres:
+    image: postgres:17
+    volumes: !override
+      - db_pg17:/var/lib/postgresql/data
+    ports: !override
+      - "127.0.0.1:55437:5432"
+
   app:
     build:
       context: ./dh_abstracts
       dockerfile: Dockerfile.dev
     working_dir: /vol/dh/app
+    environment:
+      DJANGO_SETTINGS_MODULE: dhweb.dev_settings
     command: python manage.py runserver 0.0.0.0:8000
     ports: !override
       - "127.0.0.1:${DEV_APP_PORT:-8000}:8000"
 
   nginx:
     profiles: [production-only]
+
+volumes:
+  db_pg17: null

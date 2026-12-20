@@ -89,6 +89,20 @@ class EmptyListViewTest(CachelessTestCase):
         publicly_available(self, "conference_list")
 
 
+class LogoutViewTest(CachelessTestCase):
+    fixtures = ["test.json"]
+
+    @as_auth
+    def test_logout_from_navigation(self):
+        logout_url = reverse("logout")
+        home_url = reverse("home_view")
+        response = self.client.get(reverse("work_list"))
+        self.assertContains(response, f'<form method="post" action="{logout_url}">')
+        response = self.client.post(logout_url, {"next": home_url}, follow=True)
+        self.assertRedirects(response, home_url)
+        self.assertFalse(response.wsgi_request.user.is_authenticated)
+
+
 class DownloadPageTest(CachelessTestCase):
     fixtures = ["test.json"]
 
@@ -375,7 +389,7 @@ class WorkListViewTest(CachelessTestCase):
     def test_search_text(self):
         res = self.client.get(reverse("work_list"), data={"text": "lorem ipsum"})
         all_titles = [w.title for w in res.context["work_list"]]
-        self.assertEquals("A Foo Too Far", all_titles[0])
+        self.assertEqual("A Foo Too Far", all_titles[0])
         self.assertTrue(is_list_unique([d.id for d in res.context["work_list"]]))
 
     def test_ft_available(self):
@@ -822,8 +836,21 @@ class DeleteSeriesViewTest(CachelessTestCase):
 
     @as_auth
     def test_post(self):
+        title = ConferenceSeries.objects.get(pk=1).title
         res = self.client.post(reverse("series_delete", kwargs={"pk": 1}), follow=True)
-        self.assertContains(res, "deleted")
+        self.assertContains(res, f"Series '{title}' deleted")
+        self.assertFalse(ConferenceSeries.objects.filter(pk=1).exists())
+
+    @as_auth
+    def test_delete(self):
+        title = ConferenceSeries.objects.get(pk=1).title
+        self.client = Client(enforce_csrf_checks=True)
+        self.client.login(username="root", password="dh-abstracts")
+        delete_url = reverse("series_delete", kwargs={"pk": 1})
+        self.client.get(delete_url)
+        csrf_token = self.client.cookies["csrftoken"].value
+        res = self.client.delete(delete_url, HTTP_X_CSRFTOKEN=csrf_token, follow=True)
+        self.assertContains(res, f"Series '{title}' deleted")
         self.assertFalse(ConferenceSeries.objects.filter(pk=1).exists())
 
 
@@ -877,12 +904,62 @@ class DeleteOrganizerViewTest(CachelessTestCase):
     def test_render(self):
         privately_available(self, "organizer_delete", kwargs={"pk": 1})
 
+    def make_angle_bracket_organizer(self):
+        organizer = Organizer.objects.get(pk=1)
+        organizer.name = "Digital <Humanities> Society"
+        organizer.save()
+        return organizer.name
+
     @as_auth
     def test_post(self):
+        name = Organizer.objects.get(pk=1).name
         res = self.client.post(
             reverse("organizer_delete", kwargs={"pk": 1}), follow=True
         )
-        self.assertContains(res, "deleted")
+        self.assertContains(res, f"Organizer {name} deleted.")
+        self.assertFalse(Organizer.objects.filter(pk=1).exists())
+
+    @as_auth
+    def test_post_escapes_angle_brackets_in_success_message(self):
+        name = self.make_angle_bracket_organizer()
+        res = self.client.post(
+            reverse("organizer_delete", kwargs={"pk": 1}), follow=True
+        )
+        self.assertContains(
+            res, "Organizer Digital &lt;Humanities&gt; Society deleted."
+        )
+        self.assertNotContains(res, name)
+        self.assertFalse(Organizer.objects.filter(pk=1).exists())
+
+    @as_auth
+    def test_delete(self):
+        name = Organizer.objects.get(pk=1).name
+        self.client = Client(enforce_csrf_checks=True)
+        self.client.login(username="root", password="dh-abstracts")
+        delete_url = reverse("organizer_delete", kwargs={"pk": 1})
+        self.client.get(delete_url)
+        csrf_token = self.client.cookies["csrftoken"].value
+        res = self.client.delete(
+            delete_url, HTTP_X_CSRFTOKEN=csrf_token, follow=True
+        )
+        self.assertContains(res, f"Organizer {name} deleted.")
+        self.assertFalse(Organizer.objects.filter(pk=1).exists())
+
+    @as_auth
+    def test_delete_escapes_angle_brackets_in_success_message(self):
+        name = self.make_angle_bracket_organizer()
+        self.client = Client(enforce_csrf_checks=True)
+        self.client.login(username="root", password="dh-abstracts")
+        delete_url = reverse("organizer_delete", kwargs={"pk": 1})
+        self.client.get(delete_url)
+        csrf_token = self.client.cookies["csrftoken"].value
+        res = self.client.delete(
+            delete_url, HTTP_X_CSRFTOKEN=csrf_token, follow=True
+        )
+        self.assertContains(
+            res, "Organizer Digital &lt;Humanities&gt; Society deleted."
+        )
+        self.assertNotContains(res, name)
         self.assertFalse(Organizer.objects.filter(pk=1).exists())
 
 
@@ -894,8 +971,19 @@ class DeleteWorkViewTest(CachelessTestCase):
 
     @as_auth
     def test_post(self):
+        title = Work.objects.get(pk=1).title
         res = self.client.post(reverse("work_delete", kwargs={"pk": 1}), follow=True)
+        self.assertContains(res, f"'{title}' deleted")
         self.assertFalse(Work.objects.filter(pk=1).exists())
+
+    @as_auth
+    def test_post_escapes_title_in_success_message(self):
+        work = Work.objects.get(pk=1)
+        work.title = "An abstract on <language> & text"
+        work.save()
+        res = self.client.post(reverse("work_delete", kwargs={"pk": 1}), follow=True)
+        self.assertContains(res, "'An abstract on &lt;language&gt; &amp; text' deleted")
+        self.assertNotContains(res, work.title)
 
 
 class AuthorJSONViewTest(CachelessTestCase):
@@ -1004,7 +1092,9 @@ class DeleteKeywordViewTest(CachelessTestCase):
 
     @as_auth
     def test_post(self):
+        title = Keyword.objects.get(pk=1).title
         res = self.client.post(reverse("keyword_delete", kwargs={"pk": 1}), follow=True)
+        self.assertContains(res, f"Keyword '{title}' deleted")
         self.assertFalse(Keyword.objects.filter(pk=1).exists())
 
 
@@ -1135,7 +1225,9 @@ class DeleteTopicViewTest(CachelessTestCase):
 
     @as_auth
     def test_post(self):
+        title = Topic.objects.get(pk=1).title
         res = self.client.post(reverse("topic_delete", kwargs={"pk": 1}), follow=True)
+        self.assertContains(res, f"Topic '{title}' deleted")
         self.assertFalse(Topic.objects.filter(pk=1).exists())
 
 
@@ -1239,9 +1331,11 @@ class DeleteLanguageViewTest(CachelessTestCase):
 
     @as_auth
     def test_post(self):
+        title = Language.objects.get(pk=1).title
         res = self.client.post(
             reverse("language_delete", kwargs={"pk": 1}), follow=True
         )
+        self.assertContains(res, f"Language '{title}' deleted")
         self.assertFalse(Language.objects.filter(pk=1).exists())
 
 
@@ -1364,9 +1458,11 @@ class DeleteWorkTypeViewTest(CachelessTestCase):
 
     @as_auth
     def test_post(self):
+        title = WorkType.objects.get(pk=1).title
         res = self.client.post(
             reverse("work_type_delete", kwargs={"pk": 1}), follow=True
         )
+        self.assertContains(res, f"Abstract type '{title}' deleted")
         self.assertFalse(WorkType.objects.filter(pk=1).exists())
 
 
