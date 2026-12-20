@@ -533,108 +533,74 @@ class AuthorList(ListView):
         base_result_set = Author.objects.exclude(appellations__isnull=True).annotate(
             n_conferences=Count("works__conference", distinct=True)
         )
-        raw_filter_form = AuthorFilter(self.request.GET)
-
-        if raw_filter_form.is_valid():
-            filter_form = raw_filter_form.cleaned_data
-
-            order_res = filter_form["ordering"]
-            if order_res is None or order_res == "":
-                order_res = "last_name"
-
-            result_set = base_result_set.annotate(
-                last_name=Max("appellations__last_name"),
-                n_works=Count("authorships", distinct=True),
-            ).order_by(order_res)
-
-            author_res = filter_form["author"]
-            if author_res is not None:
-                result_set = result_set.filter(id=author_res.id)
-
-            affiliation_res = filter_form["affiliation"]
-            if affiliation_res is not None:
-                result_set = result_set.filter(
-                    authorships__affiliations=affiliation_res
-                )
-
-            institution_res = filter_form["institution"]
-            if institution_res is not None:
-                result_set = result_set.filter(
-                    authorships__affiliations__institution=institution_res
-                )
-
-            country_res = filter_form["country"]
-            if country_res is not None:
-                result_set = result_set.filter(
-                    authorships__affiliations__institution__country=country_res
-                )
-
-            conference_res = filter_form["conference"]
-            if conference_res is not None:
-                result_set = result_set.filter(works__conference=conference_res)
-
-            if filter_form["singleton"]:
-                result_set = result_set.filter(n_conferences=1)
-
-            name_res = filter_form["name"]
-            if name_res != "":
-                result_set = result_set.filter(appellations_index__icontains=name_res)
-
-            first_name_res = filter_form["first_name"]
-            if first_name_res != "":
-                result_set = result_set.filter(
-                    authorships__appellation__first_name__icontains=first_name_res
-                )
-
-            last_name_res = filter_form["last_name"]
-            if last_name_res != "":
-                result_set = result_set.filter(
-                    authorships__appellation__last_name__icontains=last_name_res
-                )
-
-            # Newest affiliations
-
-            newest_authorship = Authorship.objects.filter(
-                author=OuterRef("pk")
-            ).order_by("-work__conference__year")
-
-            annotated_authors = result_set.annotate(
-                main_affiliation_department=Subquery(
-                    newest_authorship.values("affiliations__department")[:1]
-                ),
-                main_affiliation_institution=Subquery(
-                    newest_authorship.values("affiliations__institution__name")[:1]
-                ),
-                main_affiliation_institution_city=Subquery(
-                    newest_authorship.values("affiliations__institution__city")[:1]
-                ),
-                main_affiliation_institution_state=Subquery(
-                    newest_authorship.values(
-                        "affiliations__institution__state_province_region"
-                    )[:1]
-                ),
-                main_affiliation_institution_country=Subquery(
-                    newest_authorship.values(
-                        "affiliations__institution__country__pref_name"
-                    )[:1]
-                ),
-                most_recent_first_name=Subquery(
-                    newest_authorship.values("appellation__first_name")[:1]
-                ),
-                most_recent_last_name=Subquery(
-                    newest_authorship.values("appellation__last_name")[:1]
-                ),
-                n_works=Count("authorships", distinct=True),
-            )
-
-            return annotated_authors
-
-        else:
+        filter_form = AuthorFilter(self.request.GET)
+        if not filter_form.is_valid():
             messages.warning(
                 self.request,
                 "Query parameters not recognized. Check your URL and try again.",
             )
             return base_result_set
+        return self._filter_authors(base_result_set, filter_form.cleaned_data)
+
+    def _filter_authors(self, result_set, filter_form):
+        ordering = filter_form["ordering"] or "last_name"
+        result_set = result_set.annotate(
+            last_name=Max("appellations__last_name"),
+            n_works=Count("authorships", distinct=True),
+        ).order_by(ordering)
+        for field, lookup in (
+            ("author", "id"),
+            ("affiliation", "authorships__affiliations"),
+            ("institution", "authorships__affiliations__institution"),
+            ("country", "authorships__affiliations__institution__country"),
+            ("conference", "works__conference"),
+        ):
+            value = filter_form[field]
+            if value is not None:
+                result_set = result_set.filter(**{lookup: getattr(value, "id", value)})
+        if filter_form["singleton"]:
+            result_set = result_set.filter(n_conferences=1)
+        for field, lookup in (
+            ("name", "appellations_index__icontains"),
+            ("first_name", "authorships__appellation__first_name__icontains"),
+            ("last_name", "authorships__appellation__last_name__icontains"),
+        ):
+            if filter_form[field] != "":
+                result_set = result_set.filter(**{lookup: filter_form[field]})
+        return self._annotate_recent_author_details(result_set)
+
+    def _annotate_recent_author_details(self, result_set):
+        newest_authorship = Authorship.objects.filter(author=OuterRef("pk")).order_by(
+            "-work__conference__year"
+        )
+        return result_set.annotate(
+            main_affiliation_department=Subquery(
+                newest_authorship.values("affiliations__department")[:1]
+            ),
+            main_affiliation_institution=Subquery(
+                newest_authorship.values("affiliations__institution__name")[:1]
+            ),
+            main_affiliation_institution_city=Subquery(
+                newest_authorship.values("affiliations__institution__city")[:1]
+            ),
+            main_affiliation_institution_state=Subquery(
+                newest_authorship.values(
+                    "affiliations__institution__state_province_region"
+                )[:1]
+            ),
+            main_affiliation_institution_country=Subquery(
+                newest_authorship.values(
+                    "affiliations__institution__country__pref_name"
+                )[:1]
+            ),
+            most_recent_first_name=Subquery(
+                newest_authorship.values("appellation__first_name")[:1]
+            ),
+            most_recent_last_name=Subquery(
+                newest_authorship.values("appellation__last_name")[:1]
+            ),
+            n_works=Count("authorships", distinct=True),
+        )
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -1054,6 +1020,42 @@ def WorkEdit(request, work_id):
     return render(request, "work_edit.html", context)
 
 
+def _save_work_authorships(request, work, authorships_forms):
+    deleted_forms = authorships_forms.deleted_forms
+    for form in deleted_forms:
+        author = form.cleaned_data["author"]
+        Authorship.objects.filter(work=work, author=author).delete()
+        author.save()
+
+    for form in authorships_forms:
+        if form in deleted_forms:
+            continue
+        data = form.cleaned_data
+        appellation = Appellation.objects.get_or_create(
+            first_name=data["first_name"], last_name=data["last_name"]
+        )[0]
+        try:
+            author = data["author"] or Author.objects.create()
+            authorship = Authorship.objects.update_or_create(
+                work=work,
+                author=author,
+                defaults={
+                    "authorship_order": data["authorship_order"],
+                    "appellation": appellation,
+                    "user_last_updated": request.user,
+                },
+            )[0]
+            author.user_last_updated = request.user
+            author.save()
+        except IntegrityError as error:
+            messages.error(request, f"{error}: Ensure authorship order numbers are unique")
+            return False
+        authorship.affiliations.clear()
+        if data["affiliations"] is not None:
+            authorship.affiliations.set(data["affiliations"])
+    return True
+
+
 @login_required
 @transaction.atomic
 def WorkEditAuthorship(request, work_id):
@@ -1082,51 +1084,8 @@ def WorkEditAuthorship(request, work_id):
     elif request.method == "POST":
         authorships_forms = AuthorshipWorkFormset(request.POST)
         if authorships_forms.is_valid():
-            for d_form in authorships_forms.deleted_forms:
-                d_form_data = d_form.cleaned_data
-                attached_author = d_form_data["author"]
-                Authorship.objects.filter(
-                    work=work, author=d_form_data["author"]
-                ).delete()
-                # Refresh the author in DB to update appellations index
-                attached_author.save()
-            for aform in authorships_forms:
-                if aform not in authorships_forms.deleted_forms:
-                    aform_data = aform.cleaned_data
-                    appellation = Appellation.objects.get_or_create(
-                        first_name=aform_data["first_name"],
-                        last_name=aform_data["last_name"],
-                    )[0]
-
-                    affiliations = aform_data["affiliations"]
-                    authorship_order = aform_data["authorship_order"]
-
-                    try:
-                        if aform_data["author"] is None:
-                            author_id = Author.objects.create()
-                        else:
-                            author_id = aform_data["author"]
-                        auth = Authorship.objects.update_or_create(
-                            work=work,
-                            author=author_id,
-                            defaults={
-                                "authorship_order": authorship_order,
-                                "appellation": appellation,
-                                "user_last_updated": request.user,
-                            },
-                        )[0]
-                        author_id.user_last_updated = request.user
-                        author_id.save()
-                    except IntegrityError as e:
-                        messages.error(
-                            request, f"{e}: Ensure authorship order numbers are unique"
-                        )
-                        return redirect("work_edit_authorship", work.pk)
-
-                    auth.affiliations.clear()
-                    if affiliations is not None:
-                        auth.affiliations.set(affiliations)
-
+            if not _save_work_authorships(request, work, authorships_forms):
+                return redirect("work_edit_authorship", work.pk)
             messages.success(
                 request, f'"{work.title}" authorships successfully updated.'
             )
@@ -1199,150 +1158,113 @@ class FullWorkList(ListView):
 
     def get_queryset(self):
         base_result_set = Work.objects.all()
-        raw_filter_form = WorkFilter(self.request.GET)
-
-        if raw_filter_form.is_valid():
-            result_set = base_result_set
-            filter_form = raw_filter_form.cleaned_data
-
-            work_type_res = filter_form["work_type"]
-            if work_type_res is not None:
-                result_set = result_set.filter(work_type=work_type_res)
-
-            conference_res = filter_form["conference"]
-            if conference_res is not None:
-                result_set = result_set.filter(conference=conference_res)
-
-            affiliation_res = filter_form["affiliation"]
-            if len(affiliation_res) > 0:
-                result_set = result_set.filter(
-                    authorships__affiliations__in=affiliation_res
-                ).distinct()
-
-            institution_res = filter_form["institution"]
-            if len(institution_res) > 0:
-                result_set = result_set.filter(
-                    authorships__affiliations__institution__in=institution_res
-                ).distinct()
-
-            author_res = filter_form["author"]
-            if len(author_res) > 0:
-                result_set = result_set.filter(authorships__author__in=author_res)
-
-            keyword_res = filter_form["keywords"]
-            if len(keyword_res) > 0:
-                result_set = result_set.filter(keywords__in=keyword_res)
-
-            topic_res = filter_form["topics"]
-            if len(topic_res) > 0:
-                result_set = result_set.filter(topics__in=topic_res)
-
-            language_res = filter_form["languages"]
-            if len(language_res) > 0:
-                result_set = result_set.filter(languages__in=language_res)
-
-            if filter_form["full_text_available"]:
-                result_set = result_set.exclude(full_text="")
-
-            if filter_form["full_text_viewable"]:
-                result_set = result_set.exclude(full_text="").filter(
-                    full_text_license__isnull=False
-                )
-
-            text_res = filter_form["text"]
-            if text_res != "":
-                text_query = SearchQuery(text_res, search_type="websearch")
-                result_set = (
-                    result_set.filter(search_text=text_query)
-                    .annotate(
-                        rank=SearchRank(
-                            F("search_text"),
-                            text_query,
-                        ),
-                        # Does the search text show up only in the full text?
-                        search_in_ft_only=ExpressionWrapper(
-                            ~Q(title__icontains=text_res), output_field=BooleanField()
-                        ),
-                    )
-                    .filter(rank__gt=0.1)
-                    .order_by("-rank")
-                )
-                order_res = "rank"
-
-            # To find the last name of the first author, we develop a subquery that will pull the first authorship for a given work. We can then call the appellation__last_name
-            first_author_subquery = Authorship.objects.filter(
-                work=OuterRef("pk")
-            ).order_by("authorship_order")
-
-            order_res = filter_form["ordering"]
-            if order_res is None or order_res == "":
-                order_res = "year"
-            if order_res == "year":
-                result_set = result_set.order_by("conference__year", "title")
-            elif order_res == "-year":
-                result_set = result_set.order_by("-conference__year", "title")
-            elif order_res == "title":
-                result_set = result_set.order_by("title")
-            elif order_res == "-title":
-                result_set = result_set.order_by("-title")
-            elif order_res == "last_name":
-                result_set = result_set.annotate(
-                    first_author_last_name=Subquery(
-                        first_author_subquery.values("appellation__last_name")[:1]
-                    )
-                ).order_by("first_author_last_name", "title")
-            elif order_res == "-last_name":
-                result_set = result_set.annotate(
-                    first_author_last_name=Subquery(
-                        first_author_subquery.values("appellation__last_name")[:1]
-                    )
-                ).order_by("-first_author_last_name", "title")
-
-            return (
-                result_set.select_related(
-                    "conference", "work_type", "parent_session", "full_text_license"
-                )
-                .annotate(
-                    main_series=StringAgg(
-                        "conference__series_memberships__series__abbreviation",
-                        delimiter=" / ",
-                        distinct=True,
-                    ),
-                    main_institution=StringAgg(
-                        "conference__hosting_institutions__name",
-                        delimiter=" / ",
-                        distinct=True,
-                    ),
-                )
-                .prefetch_related(
-                    Prefetch(
-                        "conference",
-                        queryset=Conference.objects.prefetch_related(
-                            Prefetch(
-                                "series_memberships",
-                                queryset=SeriesMembership.objects.select_related(
-                                    "series"
-                                ),
-                            ),
-                            "organizers",
-                        ),
-                    ),
-                    "session_papers",
-                    Prefetch(
-                        "authorships",
-                        queryset=Authorship.objects.select_related(
-                            "appellation", "author"
-                        ),
-                    ),
-                    "keywords",
-                    "topics",
-                    "languages",
-                )
-            )
-        else:
-            for error in raw_filter_form.errors:
+        filter_form = WorkFilter(self.request.GET)
+        if not filter_form.is_valid():
+            for error in filter_form.errors:
                 messages.warning(self.request, error)
             return base_result_set
+        result_set = self._filter_works(base_result_set, filter_form.cleaned_data)
+        result_set = self._order_works(result_set, filter_form.cleaned_data)
+        return self._prepare_work_results(result_set)
+
+    def _filter_works(self, result_set, filter_form):
+        for field in ("work_type", "conference"):
+            if filter_form[field] is not None:
+                result_set = result_set.filter(**{field: filter_form[field]})
+        for field, lookup in (
+            ("affiliation", "authorships__affiliations__in"),
+            ("institution", "authorships__affiliations__institution__in"),
+            ("author", "authorships__author__in"),
+            ("keywords", "keywords__in"),
+            ("topics", "topics__in"),
+            ("languages", "languages__in"),
+        ):
+            if filter_form[field]:
+                result_set = result_set.filter(**{lookup: filter_form[field]})
+                if field in ("affiliation", "institution"):
+                    result_set = result_set.distinct()
+        if filter_form["full_text_available"]:
+            result_set = result_set.exclude(full_text="")
+        if filter_form["full_text_viewable"]:
+            result_set = result_set.exclude(full_text="").filter(
+                full_text_license__isnull=False
+            )
+        if filter_form["text"]:
+            text_query = SearchQuery(filter_form["text"], search_type="websearch")
+            result_set = (
+                result_set.filter(search_text=text_query)
+                .annotate(
+                    rank=SearchRank(F("search_text"), text_query),
+                    search_in_ft_only=ExpressionWrapper(
+                        ~Q(title__icontains=filter_form["text"]),
+                        output_field=BooleanField(),
+                    ),
+                )
+                .filter(rank__gt=0.1)
+                .order_by("-rank")
+            )
+        return result_set
+
+    def _order_works(self, result_set, filter_form):
+        ordering = filter_form["ordering"] or "year"
+        if ordering == "year":
+            return result_set.order_by("conference__year", "title")
+        if ordering == "-year":
+            return result_set.order_by("-conference__year", "title")
+        if ordering == "title":
+            return result_set.order_by("title")
+        if ordering == "-title":
+            return result_set.order_by("-title")
+        if ordering in ("last_name", "-last_name"):
+            first_author = Authorship.objects.filter(work=OuterRef("pk")).order_by(
+                "authorship_order"
+            )
+            direction = "-" if ordering.startswith("-") else ""
+            return result_set.annotate(
+                first_author_last_name=Subquery(
+                    first_author.values("appellation__last_name")[:1]
+                )
+            ).order_by(f"{direction}first_author_last_name", "title")
+        return result_set
+
+    def _prepare_work_results(self, result_set):
+        return (
+            result_set.select_related(
+                "conference", "work_type", "parent_session", "full_text_license"
+            )
+            .annotate(
+                main_series=StringAgg(
+                    "conference__series_memberships__series__abbreviation",
+                    delimiter=" / ",
+                    distinct=True,
+                ),
+                main_institution=StringAgg(
+                    "conference__hosting_institutions__name",
+                    delimiter=" / ",
+                    distinct=True,
+                ),
+            )
+            .prefetch_related(
+                Prefetch(
+                    "conference",
+                    queryset=Conference.objects.prefetch_related(
+                        Prefetch(
+                            "series_memberships",
+                            queryset=SeriesMembership.objects.select_related("series"),
+                        ),
+                        "organizers",
+                    ),
+                ),
+                "session_papers",
+                Prefetch(
+                    "authorships",
+                    queryset=Authorship.objects.select_related("appellation", "author"),
+                ),
+                "keywords",
+                "topics",
+                "languages",
+            )
+        )
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -1387,71 +1309,58 @@ class FullInstitutionList(LoginRequiredMixin, ListView):
         annotated_affiliations = Affiliation.objects.annotate(
             n_works=Count("asserted_by__work", distinct=True)
         )
-        result_set = (
-            Institution.objects.annotate(
-                n_works=Count("affiliations__asserted_by__work", distinct=True)
+        result_set = Institution.objects.annotate(
+            n_works=Count("affiliations__asserted_by__work", distinct=True)
+        ).prefetch_related(
+            Prefetch("affiliations", annotated_affiliations), "country"
+        ).order_by("-n_works")
+        if not self.request.GET:
+            return result_set
+        filter_form = FullInstitutionForm(self.request.GET)
+        if not filter_form.is_valid():
+            self._add_filter_errors(filter_form)
+            return result_set
+        return self._filter_institutions(result_set, filter_form.cleaned_data)
+
+    def _add_filter_errors(self, filter_form):
+        for field, errors in filter_form.errors.items():
+            messages.error(self.request, f"{field}: {errors}")
+
+    def _filter_institutions(self, result_set, filter_form):
+        result_set = result_set.annotate(
+            n_conferences=Count(
+                "affiliations__asserted_by__work__conference", distinct=True
             )
-            .prefetch_related(
-                Prefetch("affiliations", annotated_affiliations), "country"
-            )
-            .order_by("-n_works")
         )
+        if filter_form["department"] != "":
+            result_set = result_set.filter(
+                affiliations__department__icontains=filter_form["department"]
+            )
+        for field, lookup in (
+            ("affiliation", "affiliations"),
+            ("institution", "pk"),
+            ("country", "country"),
+        ):
+            value = filter_form[field]
+            if value is not None:
+                result_set = result_set.filter(**{lookup: getattr(value, "pk", value)})
+        if filter_form["no_department"]:
+            result_set = result_set.filter(affiliations__department="")
+        if filter_form["conference"] is not None:
+            result_set = result_set.filter(
+                affiliations__asserted_by__work__conference=filter_form["conference"]
+            ).distinct()
+        if filter_form["singleton"]:
+            result_set = result_set.filter(n_conferences=1)
+        return self._order_institutions(result_set, filter_form["ordering"])
 
-        if self.request.GET:
-            raw_filter_form = FullInstitutionForm(self.request.GET)
-            if raw_filter_form.is_valid():
-                filter_form = raw_filter_form.cleaned_data
-
-                result_set = result_set.annotate(
-                    n_conferences=Count(
-                        "affiliations__asserted_by__work__conference", distinct=True
-                    )
-                )
-
-                department_res = filter_form["department"]
-                if department_res != "":
-                    result_set = result_set.filter(
-                        affiliations__department__icontains=department_res
-                    )
-
-                affiliation_res = filter_form["affiliation"]
-                if affiliation_res is not None:
-                    result_set = result_set.filter(affiliations=affiliation_res)
-
-                institution_res = filter_form["institution"]
-                if institution_res is not None:
-                    result_set = result_set.filter(pk=institution_res.pk)
-
-                country_res = filter_form["country"]
-                if country_res is not None:
-                    result_set = result_set.filter(country=country_res)
-
-                if filter_form["no_department"]:
-                    result_set = result_set.filter(affiliations__department="")
-
-                conference_res = filter_form["conference"]
-                if conference_res is not None:
-                    result_set = result_set.filter(
-                        affiliations__asserted_by__work__conference=conference_res
-                    ).distinct()
-
-                if filter_form["singleton"]:
-                    result_set = result_set.filter(n_conferences=1)
-
-                if filter_form["ordering"] == "n_dsc":
-                    result_set = result_set.order_by(
-                        "-n_works", "affiliations__institution__name"
-                    )
-                elif filter_form["ordering"] == "n_asc":
-                    result_set = result_set.order_by(
-                        "n_works", "affiliations__institution__name"
-                    )
-                elif filter_form["ordering"] == "a":
-                    result_set = result_set.order_by("affiliations__institution__name")
-            else:
-                for f, e in raw_filter_form.errors.items():
-                    messages.error(self.request, f"{f}: {e}")
-
+    def _order_institutions(self, result_set, ordering):
+        if ordering == "n_dsc":
+            return result_set.order_by("-n_works", "affiliations__institution__name")
+        if ordering == "n_asc":
+            return result_set.order_by("n_works", "affiliations__institution__name")
+        if ordering == "a":
+            return result_set.order_by("affiliations__institution__name")
         return result_set
 
     def get_context_data(self, **kwargs):
@@ -1475,56 +1384,42 @@ class AuthorInstitutionList(FullInstitutionList):
                 "affiliations__asserted_by__work__conference", distinct=True
             ),
         ).distinct()
-        result_set = base_result_set
+        if not self.request.GET:
+            return base_result_set.order_by("-n_authors")
+        filter_form = FullInstitutionForm(self.request.GET)
+        if not filter_form.is_valid():
+            self._add_filter_errors(filter_form)
+            return base_result_set
+        return self._filter_author_institutions(
+            base_result_set, filter_form.cleaned_data
+        ).distinct()
 
-        if self.request.GET:
-            raw_filter_form = FullInstitutionForm(self.request.GET)
-            if raw_filter_form.is_valid():
-                filter_form = raw_filter_form.cleaned_data
-
-                department_res = filter_form["department"]
-                if department_res != "":
-                    result_set = result_set.filter(
-                        affiliations__department__icontains=department_res
-                    )
-
-                affiliation_res = filter_form["affiliation"]
-                if affiliation_res is not None:
-                    result_set = result_set.filter(affiliations=affiliation_res)
-
-                institution_res = filter_form["institution"]
-                if institution_res is not None:
-                    result_set = result_set.filter(pk=institution_res.pk)
-
-                conference_res = filter_form["conference"]
-                if conference_res is not None:
-                    result_set = result_set.filter(works__conference=conference_res)
-
-                country_res = filter_form["country"]
-                if country_res is not None:
-                    result_set = result_set.filter(country=country_res)
-
-                if filter_form["singleton"]:
-                    result_set = result_set.filter(n_conferences=1)
-
-                if filter_form["no_department"]:
-                    result_set = result_set.filter(affiliations__department="")
-
-                if filter_form["ordering"] == "n_dsc":
-                    result_set = result_set.order_by("-n_authors")
-                elif filter_form["ordering"] == "n_asc":
-                    result_set = result_set.order_by("n_authors")
-                elif filter_form["ordering"] == "a":
-                    result_set = result_set.order_by("affiliations__institution__name")
-            else:
-                for f, e in raw_filter_form.errors.items():
-                    messages.error(self.request, f"{f}: {e}")
-                result_set = base_result_set
-        else:
-            # Otherwise default to sorting by n_dsc
+    def _filter_author_institutions(self, result_set, filter_form):
+        if filter_form["department"] != "":
+            result_set = result_set.filter(
+                affiliations__department__icontains=filter_form["department"]
+            )
+        for field, lookup in (
+            ("affiliation", "affiliations"),
+            ("institution", "pk"),
+            ("conference", "works__conference"),
+            ("country", "country"),
+        ):
+            value = filter_form[field]
+            if value is not None:
+                result_set = result_set.filter(**{lookup: getattr(value, "pk", value)})
+        if filter_form["singleton"]:
+            result_set = result_set.filter(n_conferences=1)
+        if filter_form["no_department"]:
+            result_set = result_set.filter(affiliations__department="")
+        ordering = filter_form["ordering"]
+        if ordering == "n_dsc":
             result_set = result_set.order_by("-n_authors")
-
-        return result_set.distinct()
+        elif ordering == "n_asc":
+            result_set = result_set.order_by("n_authors")
+        elif ordering == "a":
+            result_set = result_set.order_by("affiliations__institution__name")
+        return result_set
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -1831,6 +1726,50 @@ class ConferenceCreate(StaffRequiredMixin, SuccessMessageMixin, CreateView):
                 return response
 
 
+def _save_conference_form(conference, clean_form):
+    conference.year = clean_form["year"]
+    conference.short_title = clean_form["short_title"]
+    conference.notes = clean_form["notes"]
+    conference.url = clean_form["url"]
+    conference.organizers.set(clean_form["organizers"])
+    conference.hosting_institutions.set(clean_form["hosting_institutions"])
+    conference.save()
+    license_action = clean_form["license_action"]
+    if license_action == "clear":
+        conference.works.all().update(full_text_license=None)
+    elif license_action != "":
+        license_object = License.objects.get(id=int(license_action))
+        conference.works.all().update(full_text_license=license_object)
+
+
+def _save_conference_series(conference, series_forms):
+    deleted_forms = series_forms.deleted_forms
+    for form in deleted_forms:
+        data = form.cleaned_data
+        SeriesMembership.objects.filter(
+            conference=conference, series=data["series"], number=data["number"]
+        ).delete()
+    for form in series_forms.forms:
+        if form not in deleted_forms:
+            data = form.cleaned_data
+            SeriesMembership.objects.update_or_create(
+                conference=conference,
+                series=data["series"],
+                defaults={"number": data["number"]},
+            )
+
+
+def _conference_edit_redirect(request, conference):
+    if "goto_abstracts" in request.POST:
+        return redirect(reverse("work_list") + f"?conference={conference.id}")
+    if "goto_series" in request.POST:
+        first_series = conference.series.first()
+        if first_series is None:
+            return redirect("standalone_conferences")
+        return redirect("conference_series_detail", pk=first_series.id)
+    return redirect("conference_edit", pk=conference.pk)
+
+
 @user_is_staff
 @transaction.atomic
 def ConferenceEdit(request, pk):
@@ -1857,69 +1796,17 @@ def ConferenceEdit(request, pk):
     if request.method == "POST":
         form = ConferenceForm(data=request.POST, instance=conference)
         if form.is_valid():
-            clean_form = form.cleaned_data
-            conference.year = clean_form["year"]
-            conference.short_title = clean_form["short_title"]
-            conference.notes = clean_form["notes"]
-            conference.url = clean_form["url"]
-
-            # Clear existing relations and update according to the form
-            conference.organizers.clear()
-            for organizer in clean_form["organizers"]:
-                conference.organizers.add(organizer)
-            conference.hosting_institutions.clear()
-            for hosting_institution in clean_form["hosting_institutions"]:
-                conference.hosting_institutions.add(hosting_institution)
-
-            conference.save()
-
-            # License action
-            license_action = clean_form["license_action"]
-            if license_action == "":
-                pass
-            elif license_action == "clear":
-                conference.works.all().update(full_text_license=None)
-            else:
-                license_object = License.objects.get(id=int(license_action))
-                conference.works.all().update(full_text_license=license_object)
-
+            _save_conference_form(conference, form.cleaned_data)
             series_forms = ConferenceSeriesFormSet(data=request.POST)
             if series_forms.is_valid():
-                # Delete memberships first
-                for d_form in series_forms.deleted_forms:
-                    d_form_data = d_form.cleaned_data
-                    SeriesMembership.objects.filter(
-                        conference=conference,
-                        series=d_form_data["series"],
-                        number=d_form_data["number"],
-                    ).delete()
-                # Then update new ones
-                for s_form in series_forms.forms:
-                    if s_form not in series_forms.deleted_forms:
-                        s_form_data = s_form.cleaned_data
-                        SeriesMembership.objects.update_or_create(
-                            conference=conference,
-                            series=s_form_data["series"],
-                            defaults={"number": s_form_data["number"]},
-                        )
+                _save_conference_series(conference, series_forms)
                 messages.success(request, f"Conference {conference} updated.")
-                if "goto_abstracts" in request.POST:
-                    return redirect(
-                        reverse("work_list") + f"?conference={conference.id}"
-                    )
-                if "goto_series" in request.POST:
-                    first_series = conference.series.first()
-                    if first_series is None:
-                        return redirect("standalone_conferences")
-                    else:
-                        return redirect("conference_series_detail", pk=first_series.id)
-                return redirect("conference_edit", pk=conference.pk)
-            else:
-                for f, e in series_forms.errors.items():
-                    messages.error(request, f"{f}: {e}")
+                return _conference_edit_redirect(request, conference)
+            for field, errors in series_forms.errors.items():
+                messages.error(request, f"{field}: {errors}")
         else:
-            for f, e in form.errors.items():
-                messages.error(request, f"{f}: {e}")
+            for field, errors in form.errors.items():
+                messages.error(request, f"{field}: {errors}")
 
     return render(request, "conference_edit.html", context)
 

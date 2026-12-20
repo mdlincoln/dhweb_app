@@ -32,85 +32,80 @@ class Command(BaseCommand):
 
     @transaction.atomic
     def handle(self, *args, **options):
-
         with open(options["filepath"][0], newline="") as csvfile:
-            reader = csv.DictReader(csvfile)
-            for row in reader:
-                # Find/create hosting institutions
+            for row in csv.DictReader(csvfile):
                 print(row)
-                this_country = get_country(row["Country"])
-                hosting_institutions = []
-                if row["Hosting Institution(s) Location"] != "":
-                    for inst in row["Hosting Institution(s) Location"].split(";"):
-                        this_institution = models.Institution.objects.get_or_create(
-                            name=inst
-                        )[0]
-                        # Add city and country info if it's not there already
-                        if this_institution.city == "":
-                            this_institution.city = row["City"]
-                            this_institution.country = this_country
-                            this_institution.save()
-                        hosting_institutions.append(this_institution)
+                self._import_conference(row)
 
-                # Find/create organizations
-                conf_organizers = []
-                if row["Professional/Regional Organization (if applicable)"] != "":
-                    for org in row[
-                        "Professional/Regional Organization (if applicable)"
-                    ].split(";"):
-                        this_org = get_organizer(org)
-                        conf_organizers.append(this_org)
+    def _import_conference(self, row):
+        country = get_country(row["Country"])
+        institutions = self._get_hosting_institutions(row, country)
+        organizers = self._get_organizers(row)
+        start_date, end_date = self._get_dates(row)
+        conference = models.Conference.objects.create(
+            year=int(row["Year"]),
+            theme_title=row["Theme Title"],
+            short_title=row["Hosting Institution(s) Location"],
+            start_date=start_date,
+            end_date=end_date,
+            city=row["City"],
+            state_province_region=row["State/Province/Region"],
+            country=country,
+            url=row["URL"],
+            references=row["Reference"],
+            notes=row["Notes"],
+            contributors=row["Contributors of Details"].rstrip(","),
+            attendance=row["Attendance"],
+            primary_contact=row["Primary Contact"],
+        )
+        conference.organizers.set(organizers)
+        conference.hosting_institutions.set(institutions)
+        self._add_series(row, conference)
+        print(conference)
+        print(organizers)
+        print(institutions)
 
-                format_str = "%m/%d/%Y"
+    def _get_hosting_institutions(self, row, country):
+        names = row["Hosting Institution(s) Location"]
+        if names == "":
+            return []
+        institutions = []
+        for name in names.split(";"):
+            institution = models.Institution.objects.get_or_create(name=name)[0]
+            if institution.city == "":
+                institution.city = row["City"]
+                institution.country = country
+                institution.save()
+            institutions.append(institution)
+        return institutions
 
-                try:
-                    start_date = datetime.datetime.strptime(
-                        row["Start Date"], format_str
-                    )
-                except:
-                    start_date = None
-                try:
-                    end_date = datetime.datetime.strptime(row["End Date"], format_str)
-                except:
-                    end_date = None
+    def _get_organizers(self, row):
+        organizer_names = row["Professional/Regional Organization (if applicable)"]
+        if not organizer_names:
+            return []
+        return [get_organizer(name) for name in organizer_names.split(";")]
 
-                # Create the base conference
-                conference = models.Conference.objects.create(
-                    year=int(row["Year"]),
-                    theme_title=row["Theme Title"],
-                    short_title=row["Hosting Institution(s) Location"],
-                    start_date=start_date,
-                    end_date=end_date,
-                    city=row["City"],
-                    state_province_region=row["State/Province/Region"],
-                    country=this_country,
-                    url=row["URL"],
-                    references=row["Reference"],
-                    notes=row["Notes"],
-                    contributors=row["Contributors of Details"].rstrip(","),
-                    attendance=row["Attendance"],
-                    primary_contact=row["Primary Contact"],
+    def _get_dates(self, row):
+        dates = []
+        for field in ("Start Date", "End Date"):
+            try:
+                dates.append(datetime.datetime.strptime(row[field], "%m/%d/%Y"))
+            except Exception:
+                dates.append(None)
+        return dates
+
+    def _add_series(self, row, conference):
+        if row["Recurring Title"] != "":
+            for series_string in row["Recurring Title"].split(";"):
+                series_parts = series_string.split(" - ")
+                abbreviation = series_parts[0]
+                number = series_parts[1]
+                series = models.ConferenceSeries.objects.get_or_create(
+                    abbreviation=abbreviation
+                )[0]
+                if series.title == "":
+                    series.title = abbreviation
+                    series.save()
+                models.SeriesMembership.objects.create(
+                    conference=conference, series=series, number=int(number)
                 )
-
-                conference.organizers.set(conf_organizers)
-                conference.hosting_institutions.set(hosting_institutions)
-
-                # Create and set series
-                if row["Recurring Title"] != "":
-                    for series_string in row["Recurring Title"].split(";"):
-                        split_series = series_string.split(" - ")
-                        series = models.ConferenceSeries.objects.get_or_create(
-                            abbreviation=split_series[0]
-                        )[0]
-                        if series.title == "":
-                            series.title = split_series[0]
-                            series.save()
-                        membership = models.SeriesMembership.objects.create(
-                            conference=conference,
-                            series=series,
-                            number=int(split_series[1]),
-                        )
-
-                print(conference)
-                print(conf_organizers)
-                print(hosting_institutions)

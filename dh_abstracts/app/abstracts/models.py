@@ -328,137 +328,105 @@ class Conference(models.Model):
                 attempt.add_get_or_create_response(target_tp)
                 new_work.topics.add(target_tp[0])
 
-        """
-        Authors
-        """
+        self._import_xml_authors(xml, ns, attempt, new_work)
+        return filepath
 
-        n_authors = len(
-            xml.xpath(
-                "/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/tei:author",
-                namespaces=ns,
-            )
+    def _import_xml_authors(self, xml, ns, attempt, new_work):
+        authors = xml.xpath(
+            "/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/tei:author",
+            namespaces=ns,
         )
-        for idx in range(n_authors):
-            first_name = xml.xpath(
-                f"/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/tei:author[{idx+1}]/tei:persName/tei:forename/text()",
-                namespaces=ns,
+        for author_idx in range(len(authors)):
+            target_app, target_author = self._get_xml_author(
+                xml, ns, attempt, author_idx
             )
-            last_name = xml.xpath(
-                f"/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/tei:author[{idx+1}]/tei:persName/tei:surname/text()",
-                namespaces=ns,
+            affiliations = self._import_xml_affiliations(
+                xml, ns, attempt, author_idx
             )
-
-            if len(first_name) == 0:
-                first_name = ""
-            else:
-                first_name = first_name[0]
-            if len(last_name) == 0:
-                last_name = ""
-            else:
-                last_name = last_name[0]
-
-            target_app = Appellation.objects.get_or_create(
-                first_name=first_name, last_name=last_name
-            )
-            attempt.add_get_or_create_response(target_app)
-            target_app = target_app[0]
-
-            possible_authors = Author.objects.filter(appellations=target_app).distinct()
-
-            if possible_authors.count() == 0:
-                target_author = Author()
-                target_author.save()
-                attempt.add_create_response(target_author)
-            else:
-                target_author = possible_authors.first()
-                attempt.add_create_response(target_author)
-
-            all_affiliations = xml.xpath(
-                f"/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/tei:author[{idx+1}]/tei:affiliation",
-                namespaces=ns,
-            )
-            final_affiliation_list = []
-            for aff_idx in range(len(all_affiliations)):
-
-                # Get affiliation name if present
-                affiliation_name = xml.xpath(
-                    f"/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/tei:author[{idx+1}]/tei:affiliation[{aff_idx + 1}]/tei:orgName/tei:name[@type='sub']/text()",
-                    namespaces=ns,
-                )
-
-                if len(affiliation_name) == 0:
-                    affiliation_name = ""
-                else:
-                    affiliation_name = affiliation_name[0]
-
-                # Match institution if possible
-                institution_name = xml.xpath(
-                    f"/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/tei:author[{idx+1}]/tei:affiliation[{aff_idx + 1}]/tei:orgName/tei:name[@type='main']/text()",
-                    namespaces=ns,
-                )
-
-                if len(institution_name) == 0:
-                    institution_name = ""
-                else:
-                    institution_name = institution_name[0]
-                top_institution = Institution.objects.filter(
-                    name__icontains=institution_name
-                ).first()
-                if top_institution is None:
-                    # Try to find country, then create the institution
-                    city_name = xml.xpath(
-                        f"/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/tei:author[{idx+1}]/tei:affiliation[{aff_idx + 1}]/tei:district/text()",
-                        namespaces=ns,
-                    )
-                    if len(city_name) == 0:
-                        city_name = ""
-                    else:
-                        city_name = city_name[0]
-
-                    country_name = xml.xpath(
-                        f"/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/tei:author[{idx+1}]/tei:affiliation[{aff_idx + 1}]/tei:country/text()",
-                        namespaces=ns,
-                    )
-                    if len(country_name) == 0:
-                        country_name = ""
-                    else:
-                        country_name = country_name[0]
-
-                    top_country = (
-                        Country.objects.filter(names__name=country_name)
-                        .annotate(n_institutions=Count("institutions", distinct=True))
-                        .order_by("-n_institutions")
-                        .first()
-                    )
-                    top_institution = Institution.objects.get_or_create(
-                        name=institution_name,
-                        city=city_name,
-                        country=top_country,
-                    )
-                    attempt.add_get_or_create_response(top_institution)
-                    top_institution = top_institution[0]
-
-                # Create an affiliation
-
-                top_affiliation = Affiliation.objects.get_or_create(
-                    department=affiliation_name,
-                    institution=top_institution,
-                )
-                attempt.add_get_or_create_response(top_affiliation)
-                final_affiliation_list.append(top_affiliation[0])
-
-            new_authorship = Authorship.objects.get_or_create(
+            authorship = Authorship.objects.get_or_create(
                 work=new_work,
                 author=target_author,
                 appellation=target_app,
-                authorship_order=idx + 1,
+                authorship_order=author_idx + 1,
             )
-            attempt.add_get_or_create_response(new_authorship)
-            new_authorship = new_authorship[0]
-            for target_affiliation in final_affiliation_list:
-                new_authorship.affiliations.add(target_affiliation)
+            attempt.add_get_or_create_response(authorship)
+            for affiliation in affiliations:
+                authorship[0].affiliations.add(affiliation)
 
-        return filepath
+    def _get_xml_author(self, xml, ns, attempt, author_idx):
+        author_path = (
+            "/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/"
+            f"tei:author[{author_idx + 1}]"
+        )
+        first_name = xml.xpath(f"{author_path}/tei:persName/tei:forename/text()", namespaces=ns)
+        last_name = xml.xpath(f"{author_path}/tei:persName/tei:surname/text()", namespaces=ns)
+        first_name = first_name[0] if first_name else ""
+        last_name = last_name[0] if last_name else ""
+        target_app = Appellation.objects.get_or_create(
+            first_name=first_name, last_name=last_name
+        )
+        attempt.add_get_or_create_response(target_app)
+        target_app = target_app[0]
+        target_author = Author.objects.filter(appellations=target_app).distinct().first()
+        if target_author is None:
+            target_author = Author()
+            target_author.save()
+        attempt.add_create_response(target_author)
+        return target_app, target_author
+
+    def _import_xml_affiliations(self, xml, ns, attempt, author_idx):
+        author_path = (
+            "/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/"
+            f"tei:author[{author_idx + 1}]/tei:affiliation"
+        )
+        affiliation_nodes = xml.xpath(author_path, namespaces=ns)
+        affiliations = []
+        for aff_idx in range(len(affiliation_nodes)):
+            affiliation_path = f"{author_path}[{aff_idx + 1}]"
+            affiliation_name = xml.xpath(
+                f"{affiliation_path}/tei:orgName/tei:name[@type='sub']/text()",
+                namespaces=ns,
+            )
+            institution_name = xml.xpath(
+                f"{affiliation_path}/tei:orgName/tei:name[@type='main']/text()",
+                namespaces=ns,
+            )
+            department = affiliation_name[0] if affiliation_name else ""
+            institution_name = institution_name[0] if institution_name else ""
+            institution = Institution.objects.filter(
+                name__icontains=institution_name
+            ).first()
+            if institution is None:
+                institution = self._create_xml_institution(
+                    xml, ns, attempt, affiliation_path, institution_name
+                )
+            affiliation = Affiliation.objects.get_or_create(
+                department=department, institution=institution
+            )
+            attempt.add_get_or_create_response(affiliation)
+            affiliations.append(affiliation[0])
+        return affiliations
+
+    def _create_xml_institution(
+        self, xml, ns, attempt, affiliation_path, institution_name
+    ):
+        city_name = xml.xpath(f"{affiliation_path}/tei:district/text()", namespaces=ns)
+        country_name = xml.xpath(
+            f"{affiliation_path}/tei:country/text()", namespaces=ns
+        )
+        city_name = city_name[0] if city_name else ""
+        country_name = country_name[0] if country_name else ""
+        country = (
+            Country.objects.filter(names__name=country_name)
+            .annotate(n_institutions=Count("institutions", distinct=True))
+            .order_by("-n_institutions")
+            .first()
+        )
+        institution = Institution.objects.get_or_create(
+            name=institution_name, city=city_name, country=country
+        )
+        attempt.add_get_or_create_response(institution)
+        return institution[0]
 
 
 class ConferenceDocument(models.Model):

@@ -15,5 +15,8 @@ force-exclude = true
 extend-exclude = ["**/migrations/**", "**/app/dhweb/settings.py"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W"]
+select = ["E", "F", "W", "C901"]
 ignore = ["E501", "E722"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
