@@ -28,22 +28,30 @@ This is the core Django service, which builds from `/dh_abstracts/Dockerfile`. T
 
 ## Local development tooling
 
-The production Dockerfile, dependency requirements, and default Compose stack remain
-unchanged. The local-only Compose overlay requires Docker Compose 2.24.4 or newer
-for `!override`. It starts a loopback-only Django server without nginx, reuses the
-`/vol/dh` source and `/vol/static_files` mounts, and installs the legacy application
-dependencies with uv into `/opt/venv`, outside the source mount. Ruff runs on the host.
+The local development layer is opt-in; the production Dockerfile, application
+requirements, default Compose stack, and deployment pipeline remain unchanged. It
+requires Docker Compose 2.24.4 or newer for `!override`. The overlay starts a loopback-only
+Django server without nginx, reuses the `/vol/dh` source and `/vol/static_files` mounts,
+and installs its Django 5.2 development runtime with uv into `/opt/venv`, outside the
+source mount. Ruff runs on the host. The production recipe and `requirements.txt`
+stay on Django 3.2.14. The shared application changes apply to both runtimes; this
+change does not upgrade the production image. A production runtime upgrade requires
+separate review.
 
-Create a disposable local `.env` from `.env.template` if one does not already exist.
-Set `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `DH_SECRET`, and
-`ALLOWED_HOSTS=127.0.0.1`. Start the isolated Compose project on a free local port:
+Create a disposable local `.env` for the overlay from `.env.template` if needed. Use only
+the dedicated local role (`POSTGRES_USER=mdl33`, `POSTGRES_PASSWORD=mdl33-local-only`)
+and set `POSTGRES_DB=mdl20_browser`, `DH_SECRET`, and `ALLOWED_HOSTS=127.0.0.1` for
+browser tests. The overlay uses its separate `db_pg17` volume and binds PostgreSQL 17 to
+`127.0.0.1:55437`; keep that database disposable and never direct it at production. Start
+the isolated Compose project on a free local app port:
 
 ```sh
 DEV_APP_PORT=8001 docker-compose -p dh-abstracts-dev -f docker-compose.yml -f docker-compose.dev.yml up --build app postgres memcached
 ```
 
 Once PostgreSQL is ready, apply migrations from another terminal before opening
-`http://127.0.0.1:8001/`:
+`http://127.0.0.1:8001/`. This overlay selects `dhweb.dev_settings`; do not set that module
+on the unchanged production/base runtime:
 
 ```sh
 docker-compose -p dh-abstracts-dev -f docker-compose.yml -f docker-compose.dev.yml exec app python manage.py migrate
@@ -73,4 +81,11 @@ Update nginx, memcached, and postgres versions by incrementing their version tag
 
 Update underlying Python version in `dh_abstracts/Dockerfile`
 
-Update python packages in `requirements.txt`.
+Update python packages in `requirements.txt`. The local development overlay currently uses Django 5.2 from
+`dh_abstracts/pyproject.toml`; production remains on Django 3.2.14 and its original
+packages. Shared template/view changes in this replay are limited to APIs available in
+both runtimes, including POST-only logout and compatible escaped messages. The TEI
+validation-copy helper is used by the XML import path and needs an operator decision
+before deploying with Django 3.2: either upgrade the production image/dependencies to the
+supported dev runtime, or explicitly validate that helper against the legacy production
+environment. Do not assume the local overlay proves production compatibility.
