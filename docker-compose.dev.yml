@@ -1,0 +1,14 @@
+name: dh-abstracts-dev
+
+services:
+  app:
+    build:
+      context: ./dh_abstracts
+      dockerfile: Dockerfile.dev
+    working_dir: /vol/dh/app
+    command: python manage.py runserver 0.0.0.0:8000
+    ports: !override
+      - "127.0.0.1:${DEV_APP_PORT:-8000}:8000"
+
+  nginx:
+    profiles: [production-only]

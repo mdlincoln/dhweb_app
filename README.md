@@ -26,6 +26,41 @@ The Django app relies on several [PostgreSQL-only functions and fields](https://
 
 This is the core Django service, which builds from `/dh_abstracts/Dockerfile`. The python libraries are specified in `/dh_abstracts/requirements.txt`, installed when the Dockerfile is built.
 
+## Local development tooling
+
+The production Dockerfile, dependency requirements, and default Compose stack remain
+unchanged. The local-only Compose overlay requires Docker Compose 2.24.4 or newer
+for `!override`. It starts a loopback-only Django server without nginx, reuses the
+`/vol/dh` source and `/vol/static_files` mounts, and installs the legacy application
+dependencies with uv into `/opt/venv`, outside the source mount. Ruff runs on the host.
+
+Create a disposable local `.env` from `.env.template` if one does not already exist.
+Set `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `DH_SECRET`, and
+`ALLOWED_HOSTS=127.0.0.1`. Start the isolated Compose project on a free local port:
+
+```sh
+DEV_APP_PORT=8001 docker-compose -p dh-abstracts-dev -f docker-compose.yml -f docker-compose.dev.yml up --build app postgres memcached
+```
+
+Once PostgreSQL is ready, apply migrations from another terminal before opening
+`http://127.0.0.1:8001/`:
+
+```sh
+docker-compose -p dh-abstracts-dev -f docker-compose.yml -f docker-compose.dev.yml exec app python manage.py migrate
+```
+
+The default base Compose file remains unchanged for deployment. For host Ruff checks,
+install the developer tool into the project-local environment with
+`uv sync --project dh_abstracts --only-group dev --no-install-project`, then run:
+
+```sh
+uv run --project dh_abstracts ruff check --config dh_abstracts/pyproject.toml dh_abstracts/app locust/locustfile.py
+uv run --project dh_abstracts ruff format --config dh_abstracts/pyproject.toml --check dh_abstracts/app locust/locustfile.py
+```
+
+Use `docker-compose -p dh-abstracts-dev -f docker-compose.yml -f docker-compose.dev.yml down`
+when finished.
+
 ## Deployment
 
 Running this stack locally or in production requires an `.env` file based on `.env.template`, with selected db password and secret, and the proper hostname, email server etc.
