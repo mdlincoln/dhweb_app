@@ -2088,6 +2088,9 @@ class OrganizerList(LoginRequiredMixin, ListView):
     template_name = "full_organizer_list.html"
     context_object_name = "organizer_list"
 
+    def get_queryset(self):
+        return super().get_queryset().prefetch_related("conferences_organized")
+
 
 class KeywordCreate(LoginRequiredMixin, SuccessMessageMixin, CreateView):
     model = Keyword

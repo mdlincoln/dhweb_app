@@ -1,6 +1,6 @@
 import datetime
 from django.db import models, DatabaseError, transaction
-from django.db.models import Max, Count
+from django.db.models import Max, Count, OuterRef, Subquery
 from django.utils import timezone
 from django.urls import reverse
 from django.contrib.sites.models import Site
@@ -884,9 +884,19 @@ class Institution(ChangeTrackedModel):
 
     @property
     def affiliated_authors(self):
+        all_author_works = (
+            Authorship.objects.filter(author=OuterRef("pk"))
+            .order_by()
+            .values("author")
+            .annotate(total=Count("work", distinct=True))
+            .values("total")[:1]
+        )
         return (
             Author.objects.filter(authorships__affiliations__institution=self)
-            .annotate(n_works=Count("works"))
+            .annotate(
+                n_works=Count("works"),
+                all_works_count=Subquery(all_author_works),
+            )
             .distinct()
             .order_by("-n_works")
         )
