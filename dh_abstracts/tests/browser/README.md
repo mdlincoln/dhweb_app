@@ -51,4 +51,18 @@ npm run test:public-search
 
 Playwright starts Django bound only to `127.0.0.1:8765` and refuses to reuse an existing listener. The browser test is read-only: it checks the anonymous works page, the single expected full-text search result, navigation to its detail page, and visibility of seeded public text. Setup creates or updates two fixture works and gives them a test-only license; rerunning the seed updates those same fixtures.
 
-For related browser paths, add another spec here and keep using the isolated local settings and fixture command. CI/CD integration is intentionally out of scope.
+## Staff editor path
+
+The editor test uses a separate synthetic work and a non-superuser staff account. With the disposable database configured as above, run one of these alternatives from the repository root:
+
+```sh
+(cd dh_abstracts/app && python manage.py seed_editor_browser) && \
+  (cd dh_abstracts/tests/browser && npm run test:editor-work)
+
+(cd dh_abstracts/app && python manage.py seed_editor_browser) && \
+  (cd dh_abstracts/tests/browser && npm run test:browser)
+```
+
+Reseed before every editor run: the test verifies that the edited work title and authorship persist after reload. Seeding resets the marked fixture in place and does not remove other works. It requires the same dedicated database, local settings, and opt-in as the public seed. Seed the public fixtures as described above before running the combined suite.
+
+For related browser paths, add a spec using the isolated local settings. CI/CD integration is intentionally out of scope.
