@@ -1,0 +1,20 @@
+FROM public.ecr.aws/docker/library/python:3.10.5-buster
+
+RUN pip install --no-cache-dir uv==0.8.22
+
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH="/opt/venv/bin:$PATH" \
+    POSTGRES_HOST=postgres \
+    STATIC_ASSETS_PATH=/vol/static_files \
+    DATA_OUTPUT_PATH=/vol/data
+
+WORKDIR /vol/dh/app
+
+COPY pyproject.toml uv.lock /tmp/dev-project/
+RUN uv sync --project /tmp/dev-project --frozen --no-dev
+
+COPY requirements.txt /tmp/requirements.txt
+# Legacy django-polymorphic imports pkg_resources, removed in setuptools 82.
+RUN uv pip install --python /opt/venv/bin/python -r /tmp/requirements.txt 'setuptools<82'
+
+CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]
