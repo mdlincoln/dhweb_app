@@ -52,8 +52,8 @@ review. Ruff excludes migrations and `app/dhweb/settings.py` from its checks.
 
   The app requires a local `.env` with `POSTGRES_DB`, `POSTGRES_USER`,
   `POSTGRES_PASSWORD`, `DH_SECRET`, and `ALLOWED_HOSTS`; Compose 2.24.4+ is required by
-  the development overlay. The development image installs the locked legacy application
-  requirements using uv. Keep the test run isolated from any live database or cache.
+  the development overlay. The development image installs the locked Django 5.2
+  dependencies using uv. Keep the test run isolated from any live database or cache.
 - Regenerate the test fixture after model/data changes only in a disposable test database.
 - Load testing uses Locust (`locust/locustfile.py`) and requires `data/all_ids.json`,
   produced by `python manage.py dump_ids`.
@@ -62,3 +62,11 @@ review. Ruff excludes migrations and `app/dhweb/settings.py` from its checks.
 
 Do not inspect database dumps or change deployment behavior while working on local
 prerequisites. Never run production/deployment commands as part of this setup.
+
+## Scoped guidance
+
+- `dh_abstracts/app/abstracts/AGENTS.md` covers app-level responsibilities, migration
+  safety, and focused checks.
+- `dh_abstracts/app/abstracts/models/AGENTS.md` covers model modules, import boundaries,
+  and persistence.
+- `dh_abstracts/app/dhweb/AGENTS.md` covers Django project configuration.
