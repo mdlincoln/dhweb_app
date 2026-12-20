@@ -1,8 +1,12 @@
-from django.test import TestCase, Client
-from django.urls import reverse
+import json
+import tempfile
+from pathlib import Path
+
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
-import json
+from django.test import Client, TestCase, override_settings
+from django.urls import reverse
 
 from abstracts.models import (
     Organizer,
@@ -89,7 +93,14 @@ class DownloadPageTest(CachelessTestCase):
     fixtures = ["test.json"]
 
     def test_render(self):
-        publicly_available(self, "download_data")
+        with tempfile.TemporaryDirectory() as data_path:
+            public_zip = settings.PUBLIC_DATA_TABLE_CONFIG["DATA_ZIP_NAME"]
+            works_zip = f"{settings.DENORMALIZED_WORKS_NAME}.zip"
+            Path(data_path, public_zip).touch()
+            Path(data_path, works_zip).touch()
+
+            with override_settings(DATA_OUTPUT_PATH=data_path):
+                publicly_available(self, "download_data")
 
 
 class AuthorListViewTest(CachelessTestCase):
@@ -720,6 +731,7 @@ class CreateConferenceViewTest(CachelessTestCase):
                 "year": 1987,
                 "short_title": "foo",
                 "notes": "buzz",
+                "entry_status": "n",
                 "organizers": [1, 2],
             },
             follow=True,
@@ -741,6 +753,7 @@ class EditConferenceViewTest(CachelessTestCase):
                 "year": "1987",
                 "short_title": "foo",
                 "notes": "buzz",
+                "entry_status": "n",
                 "organizers": ["1"],
                 "form-0-number": [""],
                 "form-0-series": ["1"],
@@ -836,7 +849,7 @@ class CreateOrganizerViewTest(CachelessTestCase):
     def test_post(self):
         res = self.client.post(
             reverse("organizer_create"),
-            data={"title": "foo", "abbreviation": "bar", "notes": "buzz"},
+            data={"name": "foo", "abbreviation": "bar", "notes": "buzz"},
             follow=True,
         )
         self.assertContains(res, "created")
@@ -852,10 +865,10 @@ class EditOrganizerViewTest(CachelessTestCase):
     def test_post(self):
         res = self.client.post(
             reverse("organizer_edit", kwargs={"pk": 1}),
-            data={"title": "foo", "abbreviation": "bar", "notes": "buzz"},
-            follow=True,
+            data={"name": "foo", "abbreviation": "bar", "notes": "buzz"},
         )
-        self.assertEquals(res.status_code, 200)
+        self.assertRedirects(res, reverse("full_organizer_list"))
+        self.assertEqual(Organizer.objects.get(pk=1).name, "foo")
 
 
 class DeleteOrganizerViewTest(CachelessTestCase):
@@ -1405,7 +1418,7 @@ class CreateWorkTest(CachelessTestCase):
     def test_post(self):
         res = self.client.post(
             reverse("work_create"),
-            data={"title": "fizzbuzz", "work_type": 3},
+            data={"conference": 1, "title": "fizzbuzz", "work_type": 3},
             follow=True,
         )
         self.assertContains(res, "created")
