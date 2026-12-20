@@ -1,12 +1,6 @@
-import datetime
 from django.db import models, DatabaseError, transaction
-from django.db.models import Max, Count, OuterRef, Subquery
-from django.utils import timezone
+from django.db.models import Count, OuterRef, Subquery
 from django.urls import reverse
-from django.contrib.sites.models import Site
-from django.contrib.redirects.models import Redirect
-from django.contrib.postgres.indexes import GinIndex
-from django.contrib.postgres.search import SearchVector, SearchVectorField
 from django.contrib.auth.models import User
 from filer.fields.file import FilerFileField
 from os.path import basename
@@ -16,26 +10,32 @@ import html
 import re
 import copy
 
+from .base import ChangeTrackedModel
 
-class ChangeTrackedModel(models.Model):
-    last_updated = models.DateTimeField(auto_now=True, db_index=True)
-    user_last_updated = models.ForeignKey(
-        User,
-        null=True,
-        on_delete=models.SET_NULL,
-        related_name="%(class)ss_last_updated",
-    )
-
-    class Meta:
-        abstract = True
+_TEI_NS = "{http://www.tei-c.org/ns/1.0}"
 
 
-class TextIndexedModel(models.Model):
-    search_text = SearchVectorField(null=True, editable=False)
+def _project_tei_header(header):
+    elements = [child for child in header if isinstance(child.tag, str)]
+    if not elements or elements[-1].tag != f"{_TEI_NS}profileDesc":
+        return
+    for extension in elements[1:-1]:
+        if extension.tag == f"{_TEI_NS}TEI":
+            continue
+        previous = extension.getprevious()
+        if previous is not None:
+            previous.tail = (previous.tail or "") + (extension.tail or "")
+        header.remove(extension)
 
-    class Meta:
-        abstract = True
-        indexes = [GinIndex(fields=["search_text"])]
+
+def _tei_validation_tree(xml):
+    """Validate known header elements without changing the imported XML."""
+    validation_xml = copy.deepcopy(xml)
+    for tei in validation_xml.iter(f"{_TEI_NS}TEI"):
+        header = tei.find(f"{_TEI_NS}teiHeader")
+        if header is not None:
+            _project_tei_header(header)
+    return validation_xml
 
 
 class ConferenceSeries(models.Model):
@@ -66,32 +66,6 @@ class ConferenceSeries(models.Model):
 
     class Meta:
         ordering = ["abbreviation"]
-
-
-_TEI_NS = "{http://www.tei-c.org/ns/1.0}"
-
-
-def _project_tei_header(header):
-    elements = [child for child in header if isinstance(child.tag, str)]
-    if not elements or elements[-1].tag != f"{_TEI_NS}profileDesc":
-        return
-    for extension in elements[1:-1]:
-        if extension.tag == f"{_TEI_NS}TEI":
-            continue
-        previous = extension.getprevious()
-        if previous is not None:
-            previous.tail = (previous.tail or "") + (extension.tail or "")
-        header.remove(extension)
-
-
-def _tei_validation_tree(xml):
-    """Validate known header elements without changing the imported XML."""
-    validation_xml = copy.deepcopy(xml)
-    for tei in validation_xml.iter(f"{_TEI_NS}TEI"):
-        header = tei.find(f"{_TEI_NS}teiHeader")
-        if header is not None:
-            _project_tei_header(header)
-    return validation_xml
 
 
 class Conference(models.Model):
@@ -227,6 +201,8 @@ class Conference(models.Model):
         return self.works.all()
 
     def public_authors(self):
+        from .authorship import Author
+
         return (
             Author.objects.filter(authorships__work__in=self.public_works)
             .distinct()
@@ -298,6 +274,9 @@ class Conference(models.Model):
             return {"successful_files": successful_files, "failed_files": failed_files}
 
     def import_xml_file(self, filepath):
+        from .collections import Keyword, Language, Topic, WorkType
+        from .works import Work
+
         fn = FileImport.objects.get_or_create(path=filepath)
         attempt = FileImportTries(file_name=fn[0], conference=self)
         attempt.save()
@@ -318,9 +297,11 @@ class Conference(models.Model):
         work_title = " ".join(
             xml.xpath("//tei:titleStmt//tei:title/text()", namespaces=ns)
         ).strip()
-        work_full_text = html.unescape(etree.tostring(
-            xml.xpath("/tei:TEI/tei:text", namespaces=ns)[0], pretty_print=True
-        ).decode("utf-8"))
+        work_full_text = html.unescape(
+            etree.tostring(
+                xml.xpath("/tei:TEI/tei:text", namespaces=ns)[0], pretty_print=True
+            ).decode("utf-8")
+        )
         keywords = xml.xpath(
             "//tei:keywords[@n='keywords']/tei:term/text()", namespaces=ns
         )
@@ -359,17 +340,15 @@ class Conference(models.Model):
         return filepath
 
     def _import_xml_authors(self, xml, ns, attempt, new_work):
+        from .authorship import Authorship
+
         authors = xml.xpath(
             "/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/tei:author",
             namespaces=ns,
         )
         for author_idx in range(len(authors)):
-            target_app, target_author = self._get_xml_author(
-                xml, ns, attempt, author_idx
-            )
-            affiliations = self._import_xml_affiliations(
-                xml, ns, attempt, author_idx
-            )
+            target_app, target_author = self._get_xml_author(xml, ns, attempt, author_idx)
+            affiliations = self._import_xml_affiliations(xml, ns, attempt, author_idx)
             authorship = Authorship.objects.get_or_create(
                 work=new_work,
                 author=target_author,
@@ -381,14 +360,22 @@ class Conference(models.Model):
                 authorship[0].affiliations.add(affiliation)
 
     def _get_xml_author(self, xml, ns, attempt, author_idx):
+        from .attributes import Appellation
+        from .authorship import Author
+
         author_path = (
             "/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/"
             f"tei:author[{author_idx + 1}]"
         )
-        first_name = xml.xpath(f"{author_path}/tei:persName/tei:forename/text()", namespaces=ns)
-        last_name = xml.xpath(f"{author_path}/tei:persName/tei:surname/text()", namespaces=ns)
+        first_name = xml.xpath(
+            f"{author_path}/tei:persName/tei:forename/text()", namespaces=ns
+        )
+        last_name = xml.xpath(
+            f"{author_path}/tei:persName/tei:surname/text()", namespaces=ns
+        )
         first_name = first_name[0] if first_name else ""
         last_name = last_name[0] if last_name else ""
+
         target_app = Appellation.objects.get_or_create(
             first_name=first_name, last_name=last_name
         )
@@ -402,6 +389,8 @@ class Conference(models.Model):
         return target_app, target_author
 
     def _import_xml_affiliations(self, xml, ns, attempt, author_idx):
+        from .attributes import Affiliation
+
         author_path = (
             "/tei:TEI/tei:teiHeader/tei:fileDesc/tei:titleStmt/"
             f"tei:author[{author_idx + 1}]/tei:affiliation"
@@ -472,7 +461,7 @@ class ConferenceDocument(models.Model):
         try:
             return basename(self.document.file.name)
         except:
-            return f"File not found"
+            return "File not found"
 
     @property
     def url(self):
@@ -483,7 +472,7 @@ class ConferenceDocument(models.Model):
         try:
             return self.document.file.size
         except:
-            return f"File not found"
+            return "File not found"
 
 
 class Organizer(ChangeTrackedModel):
@@ -526,242 +515,6 @@ class SeriesMembership(models.Model):
 
     def __str__(self):
         return f"{self.series.title} - {self.conference}"
-
-
-class Tag(models.Model):
-    title = models.CharField(max_length=100, unique=True, db_index=True)
-
-    def __str__(self):
-        return self.title
-
-    def merge(self, target):
-        results = {}
-        affected_works = self.works.all()
-        for w in affected_works:
-            target.works.add(w)
-        results["update_results"] = affected_works.count()
-
-        # Add the target tag to all the works with the origin tag
-        # remove the origin tag
-        delete_results = self.delete()
-        return results
-
-    class Meta:
-        abstract = True
-        ordering = ["title"]
-
-
-class Keyword(Tag):
-    model_description = "Author-supplied keywords describing the content of a work"
-
-
-class Language(Tag):
-    model_description = "Languages in which works are written"
-    code = models.CharField(blank=True, null=True, max_length=3, unique=True)
-
-
-class Topic(Tag):
-    model_description = "Conference-specific controlled vocabulary of topics"
-    pass
-
-
-class WorkType(models.Model):
-    model_description = (
-        "Controlled vocabulary of work types, such as 'paper' or 'keynote'"
-    )
-    title = models.CharField(max_length=100, unique=True)
-    is_parent = models.BooleanField(
-        default=False,
-        db_index=True,
-        help_text="Works of this type are considered multi-paper panels/sessions and may contain 'child' abstracts",
-    )
-
-    def __str__(self):
-        return self.title
-
-    def merge(self, target):
-        results = {}
-        affected_works = self.works.all()
-        results["update_results"] = affected_works.update(work_type=target)
-        self.delete()
-
-        return results
-
-    class Meta:
-        ordering = ["title"]
-
-
-class License(models.Model):
-    model_description = "Licenses that may be applicable to full texts"
-    title = models.CharField(
-        max_length=100, unique=True, help_text="Full title of the license"
-    )
-    full_text = models.TextField(
-        max_length=100_000, help_text="Full text of the license"
-    )
-    display_abbreviation = models.CharField(
-        max_length=100,
-        unique=True,
-        help_text="A short, identifiable abbreviation of the license",
-    )
-    url = models.URLField(
-        max_length=200,
-        blank=True,
-        null=True,
-        help_text="URL with a full description of the licnese",
-    )
-    default = models.BooleanField(
-        default=False,
-        help_text="Make this license the default license applied to any work whose conference has been set to show all full texts.",
-    )
-
-    def __str__(self):
-        return self.title
-
-
-class Work(TextIndexedModel, ChangeTrackedModel):
-    model_description = (
-        "A record for a single work such as a paper, keynote, or session."
-    )
-    FT_TYPE = (("", "-----------"), ("xml", "XML"), ("txt", "plain text"))
-
-    conference = models.ForeignKey(
-        Conference,
-        on_delete=models.CASCADE,
-        related_name="works",
-        help_text="The conference where this abstract was submitted/published.",
-    )
-    title = models.CharField(max_length=500, db_index=True, help_text="Abstract title")
-    work_type = models.ForeignKey(
-        WorkType,
-        blank=False,
-        null=True,
-        on_delete=models.SET_NULL,
-        related_name="works",
-        help_text='Abstracts may belong to one type that has been defined by editors based on a survey of all the abstracts in this collection, e.g. "poster", "workshop", "long paper".',
-    )
-    full_text = models.TextField(
-        blank=True,
-        null=False,
-        default="",
-        help_text="Full text content of the abstract, including references, but excluding authorship information.",
-    )
-    full_text_type = models.CharField(
-        max_length=3,
-        choices=FT_TYPE,
-        blank=True,
-        null=False,
-        default="",
-        help_text="Format of the full text (currently either plain text, or XML)",
-    )
-    keywords = models.ManyToManyField(
-        Keyword,
-        related_name="works",
-        blank=True,
-        help_text="Optional keywords that are supplied by authors during submission. (Matches ANY of the keywords)",
-    )
-    languages = models.ManyToManyField(
-        Language,
-        related_name="works",
-        blank=True,
-        help_text="The language(s) of the text of an abstract (not to be confused with e.g. 'English' as a keyword, where the topic of the abstract concerns English.)  (Matches ANY of the languages)",
-    )
-    topics = models.ManyToManyField(
-        Topic,
-        related_name="works",
-        blank=True,
-        help_text="Optional topics from a conference-specific controlled vocabulary. (Matches ANY of the topics)",
-    )
-    full_text_license = models.ForeignKey(
-        License,
-        blank=True,
-        null=True,
-        on_delete=models.SET_NULL,
-        help_text="License of this full text, when known",
-    )
-    url = models.URLField(
-        blank=True,
-        null=False,
-        max_length=500,
-        help_text="URL where the full text of this specific abstract can be freely accessed",
-    )
-    parent_session = models.ForeignKey(
-        "Work",
-        null=True,
-        blank=True,
-        on_delete=models.SET_NULL,
-        related_name="session_papers",
-        help_text="If this work was part of a multi-paper organized session, this is the entry for the parent session",
-    )
-
-    def get_absolute_url(self):
-        return reverse("work_detail", kwargs={"work_id": self.id})
-
-    @property
-    def display_title(self):
-        if len(self.title) > 75:
-            return self.title[:75] + "..."
-        else:
-            return self.title
-
-    def __str__(self):
-        return self.display_title
-
-    def save(self, *args, **kwargs):
-        res = super().save(*args, **kwargs)
-        # Update the search index
-        Work.objects.filter(id=self.id).update(
-            search_text=SearchVector("title", weight="A")
-            + SearchVector("full_text", weight="B")
-        )
-        return res
-
-    class Meta(TextIndexedModel.Meta):
-        ordering = ["title"]
-
-
-class Attribute(models.Model):
-    class Meta:
-        abstract = True
-
-    @property
-    def is_unused(self):
-        return self.asserted_by.count() == 0
-
-
-class Appellation(Attribute):
-    model_description = "A name belonging to an author"
-    first_name = models.CharField(
-        max_length=100,
-        blank=True,
-        null=False,
-        default="",
-        db_index=True,
-        help_text="Surname and/or first and middle initials",
-    )
-    last_name = models.CharField(
-        max_length=100,
-        blank=True,
-        null=False,
-        default="",
-        db_index=True,
-        help_text="Family name",
-    )
-
-    def __str__(self):
-        return f"{self.first_name} {self.last_name}"
-
-    def merge(self, target):
-        merges = []
-        merges.append(
-            Authorship.objects.filter(appellation=self).update(appellation=target)
-        )
-        merges.append(self.delete())
-        return merges
-
-    class Meta:
-        unique_together = (("first_name", "last_name"),)
-        ordering = ["last_name", "first_name"]
 
 
 class Country(models.Model):
@@ -844,6 +597,9 @@ class Institution(ChangeTrackedModel):
         return self.name
 
     def merge(self, target):
+        from .attributes import Affiliation
+        from .authorship import Authorship
+
         affected_affiliations = Affiliation.objects.filter(institution=self)
         affected_conferences = Conference.objects.filter(hosting_institutions=self)
 
@@ -875,6 +631,8 @@ class Institution(ChangeTrackedModel):
 
     @property
     def public_affiliated_authors(self):
+        from .authorship import Author
+
         return (
             Author.objects.filter(authorships__affiliations__institution=self)
             .annotate(n_works=Count("works"))
@@ -884,6 +642,8 @@ class Institution(ChangeTrackedModel):
 
     @property
     def affiliated_authors(self):
+        from .authorship import Author, Authorship
+
         all_author_works = (
             Authorship.objects.filter(author=OuterRef("pk"))
             .order_by()
@@ -900,246 +660,6 @@ class Institution(ChangeTrackedModel):
             .distinct()
             .order_by("-n_works")
         )
-
-
-class Affiliation(Attribute):
-    model_description = (
-        "A sub-unit of an Institution, such as a center, department, library, etc."
-    )
-    department = models.CharField(
-        max_length=500,
-        blank=True,
-        null=False,
-        default="",
-        help_text="The name of a department, center, or other subdivision of a larger institution",
-    )
-    institution = models.ForeignKey(
-        Institution,
-        on_delete=models.CASCADE,
-        related_name="affiliations",
-        help_text="The parent institution for this affiliation",
-    )
-
-    class Meta:
-        unique_together = (("department", "institution"),)
-        ordering = ["institution", "department"]
-
-    def __str__(self):
-        if self.department == "":
-            return f"{self.institution}"
-        else:
-            return f"{self.department} - {self.institution}"
-
-    def n_authors(self):
-        return Author.objects.filter(authorships__affiliations=self).distinct().count()
-
-    def merge(self, target):
-        # Don't edit authorships where the target affiliaiton is already # present. It'll get deleted eventually.
-        affected_authorships = (
-            Authorship.objects.filter(affiliations=self)
-            .exclude(affiliations=target)
-            .all()
-        )
-
-        results = {"update_results": affected_authorships.count()}
-        for authorship in affected_authorships:
-            authorship.affiliations.add(target)
-            authorship.save()
-
-        self.delete()
-        return results
-
-
-class Author(ChangeTrackedModel):
-    model_description = "A person who has authored at least one abstract in this database. All attributes of the author are established in the context of a given work, so authors have no inherent/immutable attributes beyond this unique identifier."
-    works = models.ManyToManyField(
-        Work,
-        through="Authorship",
-        through_fields=("author", "work"),
-        related_name="authors",
-    )
-    appellations = models.ManyToManyField(
-        Appellation,
-        through="Authorship",
-        through_fields=("author", "appellation"),
-        related_name="authors",
-    )
-    appellations_index = models.CharField(
-        max_length=4000, blank=True, null=False, db_index=True
-    )
-
-    def __str__(self):
-        pname = self.most_recent_appellation
-        if pname is not None:
-            return f"{self.pk} - {pname}"
-        else:
-            return f"{self.pk} - anonymous author"
-
-    def save(self, *args, **kwargs):
-        if self.pk is None:
-            self.appellations_index = ""
-        else:
-            all_appellations = (
-                Appellation.objects.filter(asserted_by__author=self)
-                .values_list("first_name", "last_name")
-                .distinct()
-            )
-            self.appellations_index = " ".join(
-                f"{first} {last}" for first, last in all_appellations
-            )
-        super().save(*args, **kwargs)
-
-    class Meta:
-        ordering = ["id"]
-
-    @property
-    def all_authorships(self):
-        return self.authorships.all()
-
-    @property
-    def public_authorships(self):
-        return self.authorships.all()
-
-    @property
-    def public_works(self):
-        return Work.objects.filter(authorships__in=self.public_authorships).distinct()
-
-    @property
-    def pref_name(self):
-        return f"{self.most_recent_appellation}"
-
-    def most_recent_attributes(self, attr):
-        """
-        Calculate the most recent attribute by annotating attributes based on
-        the latest year of the conference in which they were asserted
-        """
-        every_attr = attr.objects.filter(
-            asserted_by__in=self.public_authorships
-        ).distinct()
-
-        if len(every_attr) == 0:
-            every_attr = attr.objects.filter(
-                asserted_by__in=self.all_authorships
-            ).distinct()
-
-        if len(every_attr) == 0:
-            return attr.objects.none()
-
-        if len(every_attr) == 1:
-            return every_attr
-
-        ranked_dates = every_attr.annotate(
-            maxyear=Max("asserted_by__work__conference__year")
-        ).order_by("-maxyear")
-
-        most_recent_year = max(ranked_dates.values_list("maxyear", flat=True))
-
-        return ranked_dates.filter(maxyear=most_recent_year)
-
-    def most_recent_attribute(self, attr):
-        return self.most_recent_attributes(attr).first()
-
-    @property
-    def most_recent_appellation(self):
-        return self.most_recent_attribute(Appellation)
-
-    @property
-    def most_recent_affiliation(self):
-        return self.most_recent_attribute(Affiliation)
-
-    @property
-    def most_recent_appellations(self):
-        return self.most_recent_attributes(Appellation)
-
-    @property
-    def most_recent_affiliations(self):
-        return self.most_recent_attributes(Affiliation)
-
-    def get_absolute_url(self):
-        return reverse("author_detail", kwargs={"author_id": self.pk})
-
-    def merge(self, target):
-        """
-        Reassign all of an author's authorships to a target author. This effectivley merges one Author instance into another.
-        """
-        results = {}
-
-        # Don't double-assign the target author to a work if they already
-        # have an uathorship for it
-        update_results = (
-            Authorship.objects.filter(author=self)
-            .exclude(work__authorships__author=target)
-            .update(author=target)
-        )
-
-        results["update_results"] = update_results
-
-        # Register a redirect
-        Redirect.objects.create(
-            site=Site.objects.get_current(),
-            old_path=self.get_absolute_url(),
-            new_path=target.get_absolute_url(),
-        )
-
-        # Force-save the target so that its appellation index gets updated
-        target.save()
-
-        # Delete self
-        deletion_results = self.delete()[1]
-        results["deletions"] = deletion_results
-        return results
-
-
-class Authorship(ChangeTrackedModel):
-    model_description = "Each authorship describes the relationship of an author to a given work, establishing the authors' attributes as they gave them in the official program where the work was presented."
-    author = models.ForeignKey(
-        Author,
-        on_delete=models.CASCADE,
-        related_name="authorships",
-        help_text="The author",
-    )
-    work = models.ForeignKey(
-        Work,
-        on_delete=models.CASCADE,
-        related_name="authorships",
-        help_text="The work authored.",
-    )
-    authorship_order = models.PositiveSmallIntegerField(
-        default=1, help_text="Authorship order (1-based indexing)"
-    )
-    appellation = models.ForeignKey(
-        Appellation,
-        on_delete=models.CASCADE,
-        related_name="asserted_by",
-        help_text="The appellation given by the author when they submitted this particular work.",
-    )
-    affiliations = models.ManyToManyField(
-        Affiliation,
-        related_name="asserted_by",
-        blank=True,
-        help_text="The affiliation(s) given by the author when they submitted this particular work.",
-    )
-
-    def __str__(self):
-        return f"{self.author} - {self.work}"
-
-    @property
-    def has_outdated_appellation(self):
-        pref_attrs = self.author.most_recent_appellations.values_list("pk", flat=True)
-        given_attrs = self.appellation.pk
-        return not given_attrs in pref_attrs
-
-    @property
-    def has_outdated_affiliations(self):
-        pref_attrs = set(
-            self.author.most_recent_affiliations.values_list("pk", flat=True)
-        )
-        given_attrs = set(self.affiliations.values_list("pk", flat=True))
-        return not given_attrs.issubset(pref_attrs)
-
-    class Meta:
-        unique_together = ("author", "work")
-        ordering = ["authorship_order"]
 
 
 class FileImport(models.Model):

@@ -1,7 +1,6 @@
 from django.test import TestCase
 
 from abstracts.models import (
-    _tei_validation_tree,
     Organizer,
     ConferenceSeries,
     Conference,
@@ -23,6 +22,7 @@ from abstracts.models import (
     FileImportTries,
     License,
 )
+from abstracts.models.entities import _tei_validation_tree
 from lxml.etree import XMLSyntaxError, DocumentInvalid
 
 

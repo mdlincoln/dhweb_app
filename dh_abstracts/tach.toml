@@ -1,0 +1,56 @@
+# Run `uv run --frozen tach check` from dh_abstracts/.
+source_roots = ["app"]
+include_string_imports = true
+exact = true
+
+# Tach counts method-local imports in its cycle check and has no per-cycle
+# exceptions. The explicit allowlists below permit the existing cycles between
+# entities, attributes, and authorship, but not additional import edges.
+forbid_circular_dependencies = false
+
+# The package re-exports the models for callers and Django model discovery.
+# Django relation labels such as "abstracts.Conference" are not Python imports.
+[[modules]]
+path = "abstracts.models"
+depends_on = [
+    "abstracts.models.attributes",
+    "abstracts.models.authorship",
+    "abstracts.models.base",
+    "abstracts.models.collections",
+    "abstracts.models.entities",
+    "abstracts.models.works",
+]
+
+[[modules]]
+path = "abstracts.models.attributes"
+depends_on = ["abstracts.models.authorship", "abstracts.models.entities"]
+
+[[modules]]
+path = "abstracts.models.authorship"
+depends_on = [
+    "abstracts.models.attributes",
+    "abstracts.models.base",
+    "abstracts.models.works",
+]
+
+[[modules]]
+path = "abstracts.models.base"
+depends_on = []
+
+[[modules]]
+path = "abstracts.models.collections"
+depends_on = []
+
+[[modules]]
+path = "abstracts.models.entities"
+depends_on = [
+    "abstracts.models.attributes",
+    "abstracts.models.authorship",
+    "abstracts.models.base",
+    "abstracts.models.collections",
+    "abstracts.models.works",
+]
+
+[[modules]]
+path = "abstracts.models.works"
+depends_on = ["abstracts.models.base"]
